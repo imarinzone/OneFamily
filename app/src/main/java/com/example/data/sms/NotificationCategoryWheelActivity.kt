@@ -114,6 +114,14 @@ class NotificationCategoryWheelActivity : ComponentActivity() {
                                     visibility = visibility,
                                     newCategory = normalizedChosen
                                 )
+                                val effectiveMerchant = merchantTitle.ifBlank { loadedTx?.title.orEmpty() }
+                                if (effectiveMerchant.isNotBlank()) {
+                                    LocalAccountSessionManager.learnCategoryRule(
+                                        context = applicationContext,
+                                        rawTitle = effectiveMerchant,
+                                        category = normalizedChosen
+                                    )
+                                }
                                 TransactionNotificationHelper.postUpdatedCategoryNotification(
                                     context = applicationContext,
                                     notificationId = notificationId,

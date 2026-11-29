@@ -965,10 +965,10 @@ object TransactionNotificationHelper {
                 tx.transactionDateMillis in startMillis..endMillis
         }
 
-        val totalSpent = matchingExpenses.sumOf { it.amount }
+        val totalSpent = matchingExpenses.sumOf { it.effectiveExpenseAmount() }
         val topCategory = matchingExpenses
             .groupBy { ExpenseCategories.normalizeCategory(it.category) }
-            .maxByOrNull { (_, list) -> list.sumOf { it.amount } }
+            .maxByOrNull { (_, list) -> list.sumOf { it.effectiveExpenseAmount() } }
             ?.key
 
         showSpendSummaryNotification(
@@ -1139,6 +1139,7 @@ object TransactionNotificationHelper {
                         isShared = effectiveShared,
                         smsSignature = candidate.id,
                         referenceNumber = parsed.reference.orEmpty(),
+                        isExcludedFromExpense = candidate.suggestedExcluded,
                         transactionDateMillis = parsed.timestamp,
                         customDocId = docId
                     )
@@ -1214,6 +1215,7 @@ object TransactionNotificationHelper {
                         isShared = remoteShared,
                         smsSignature = candidate.id,
                         referenceNumber = parsed.reference.orEmpty(),
+                        isExcludedFromExpense = candidate.suggestedExcluded,
                         transactionDateMillis = parsed.timestamp,
                         customDocId = localSavedId,
                         skipExistingSignatureScan = true

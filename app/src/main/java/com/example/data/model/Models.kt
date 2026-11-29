@@ -40,11 +40,31 @@ data class ExpenseTransaction(
     val referenceNumber: String = "",
     @get:PropertyName("isExcludedFromExpense")
     val isExcludedFromExpense: Boolean = false,
+    val refundedAmount: Double = 0.0,
+    val linkedRefundIds: List<String> = emptyList(),
+    val refundOfTransactionId: String = "",
     val transactionDateMillis: Long = System.currentTimeMillis(),
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    /**
+     * Effective net expense amount after subtracting any linked cashback or refund offsets.
+     * Always >= 0.0; income transactions return their full amount.
+     */
+    fun effectiveExpenseAmount(): Double {
+        if (type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(category)) {
+            return amount.coerceAtLeast(0.0)
+        }
+        return (amount - refundedAmount.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+    }
+
+    val hasLinkedRefund: Boolean
+        get() = refundedAmount > 0.005 || linkedRefundIds.isNotEmpty()
+
+    val isLinkedRefundCredit: Boolean
+        get() = refundOfTransactionId.isNotBlank()
+}
 
 @IgnoreExtraProperties
 data class CategoryBudget(

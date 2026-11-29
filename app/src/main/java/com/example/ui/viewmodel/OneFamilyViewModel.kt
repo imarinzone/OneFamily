@@ -26,6 +26,12 @@ import com.example.data.model.FinancialAccount
 import com.example.data.model.Household
 import com.example.data.model.UserProfile
 import com.example.data.repository.OneFamilyRepository
+import com.example.data.rules.AutoLearningEngine
+import com.example.data.rules.AutoLearningSettings
+import com.example.data.rules.LearnedMerchantRule
+import com.example.data.rules.RefundLinkSuggestion
+import com.example.data.rules.RefundMatchCandidate
+import com.example.data.rules.RuleEvaluationResult
 import com.example.data.sms.RawSmsRow
 import com.example.data.sms.SmsCandidate
 import com.example.data.sms.SmsInboxReader
@@ -689,6 +695,7 @@ sealed class UndoableSwipeAction {
         val deletedDuplicate: ExpenseTransaction
     ) : UndoableSwipeAction()
     data class ToggledPrivacy(val originalExpense: ExpenseTransaction) : UndoableSwipeAction()
+    data class DeletedLearnedRule(val deletedRule: LearnedMerchantRule) : UndoableSwipeAction()
 }
 
 data class MerchantCategoryUpdatePrompt(
@@ -772,7 +779,10 @@ data class OneFamilyDashboardUiState(
     val statusBannerMessage: String? = null,
     val errorMessage: String? = null,
     val canUndoLastAction: Boolean = false,
-    val householdFeatureEnabled: Boolean = false
+    val householdFeatureEnabled: Boolean = false,
+    val learnedMerchantRules: List<LearnedMerchantRule> = emptyList(),
+    val autoLearningSettings: AutoLearningSettings = AutoLearningSettings(),
+    val refundSuggestions: List<RefundLinkSuggestion> = emptyList()
 ) {
     val activeCurrencySymbol: String
         get() = household?.currencySymbol?.takeIf { it.isNotBlank() }
@@ -1231,7 +1241,7 @@ class OneFamilyViewModel(
         return allAccounts.map { acc ->
             val sec = AccountSectionType.fromAccount(acc)
             val txs = txMap[acc.id].orEmpty().sortedByDescending { it.transactionDateMillis }
-            val spent = txs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
+            val spent = txs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
             val income = txs.filter { isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
             val limitPeriod = AccountLimitPeriod.fromRaw(acc.spendLimitPeriod)
             val limitPeriodLabel = AccountLimitPeriodUtils.formatLimitPeriodLabel(acc)
@@ -1243,7 +1253,7 @@ class OneFamilyViewModel(
                             !it.isExcludedFromExpense &&
                             it.transactionDateMillis in limitBounds.first..limitBounds.second
                     }
-                    .sumOf { it.amount }
+                    .sumOf { it.effectiveExpenseAmount() }
             } else {
                 spent
             }
@@ -1294,7 +1304,16 @@ class OneFamilyViewModel(
         )
     }
 
-    val uiState: StateFlow<OneFamilyDashboardUiState> = combine(coreDataFlow, filterStateFlow) { core, filter ->
+    private val autoLearningStateFlow = combine(
+        LocalAccountSessionManager.learnedMerchantRules,
+        LocalAccountSessionManager.autoLearningSettings
+    ) { rules, settings -> rules to settings }
+
+    val uiState: StateFlow<OneFamilyDashboardUiState> = combine(
+        coreDataFlow,
+        filterStateFlow,
+        autoLearningStateFlow
+    ) { core, filter, (learnedRules, learningSettings) ->
         val householdEnabled = filter.householdFeatureEnabled
         val effectiveScope = if (!householdEnabled) BudgetScope.PERSONAL_ONLY else filter.scope
 
@@ -1354,7 +1373,7 @@ class OneFamilyViewModel(
         val periodExpensesOnly = periodTransactions.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }
         val periodExcludedOnly = periodTransactions.filter { it.isExcludedFromExpense }
 
-        val totalSpent = periodExpensesOnly.sumOf { it.amount }
+        val totalSpent = periodExpensesOnly.sumOf { it.effectiveExpenseAmount() }
         val totalIncome = periodIncomeOnly.sumOf { it.amount }
         val totalExcluded = periodExcludedOnly.sumOf { it.amount }
 
@@ -1401,14 +1420,14 @@ class OneFamilyViewModel(
             val catExpenses = periodExpensesOnly.filter {
                 ExpenseCategories.normalizeCategory(it.category).equals(category, ignoreCase = true)
             }
-            val catSpent = catExpenses.sumOf { it.amount }
+            val catSpent = catExpenses.sumOf { it.effectiveExpenseAmount() }
             val budgetDoc = activeBudgets.firstOrNull {
                 ExpenseCategories.normalizeCategory(it.category).equals(category, ignoreCase = true)
             }
             val limit = budgetDoc?.monthlyLimit ?: 0.0
             val alertPct = budgetDoc?.alertThresholdPercent?.toInt() ?: 80
             val memberBreakdown = catExpenses.groupBy { it.userName.ifBlank { "Member" } }
-                .mapValues { entry -> entry.value.sumOf { it.amount } }
+                .mapValues { entry -> entry.value.sumOf { it.effectiveExpenseAmount() } }
             CategorySpendProgress(
                 category = category,
                 spent = catSpent,
@@ -1475,7 +1494,7 @@ class OneFamilyViewModel(
             val monthTxs = allScopedTransactions.filter {
                 YearMonthPeriod.fromMillis(it.transactionDateMillis) == ym
             }
-            val expSum = monthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
+            val expSum = monthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
             val incSum = monthTxs.filter { isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
             MonthlySpendBar(
                 period = ym,
@@ -1556,7 +1575,7 @@ class OneFamilyViewModel(
                 val expSum = if (filter.type.equals("EXCLUDED", ignoreCase = true)) {
                     matchingMonthTxs.filter { it.isExcludedFromExpense }.sumOf { it.amount }
                 } else {
-                    matchingMonthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
+                    matchingMonthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
                 }
                 val incSum = if (filter.type.equals("EXCLUDED", ignoreCase = true)) {
                     matchingMonthTxs.filter { isIncomeTransaction(it) && it.isExcludedFromExpense }.sumOf { it.amount }
@@ -1576,7 +1595,7 @@ class OneFamilyViewModel(
         val tagSpendMap = mutableMapOf<String, Double>()
         periodExpensesOnly.forEach { tx ->
             effectiveTagsForTransaction(tx).forEach { tag ->
-                tagSpendMap[tag] = (tagSpendMap[tag] ?: 0.0) + tx.amount
+                tagSpendMap[tag] = (tagSpendMap[tag] ?: 0.0) + tx.effectiveExpenseAmount()
             }
         }
         val allTagsWithSpend = tagSpendMap.entries
@@ -1585,7 +1604,7 @@ class OneFamilyViewModel(
 
         val topMerchants = periodExpensesOnly
             .groupBy { it.title }
-            .mapValues { entry -> entry.value.sumOf { it.amount } }
+            .mapValues { entry -> entry.value.sumOf { it.effectiveExpenseAmount() } }
             .entries
             .sortedByDescending { it.value }
             .take(25)
@@ -1593,7 +1612,7 @@ class OneFamilyViewModel(
 
         val memberSpendMap = periodExpensesOnly
             .groupBy { it.userName.ifBlank { "Member" } }
-            .mapValues { entry -> entry.value.sumOf { it.amount } }
+            .mapValues { entry -> entry.value.sumOf { it.effectiveExpenseAmount() } }
 
         val filteredUnsorted = periodTransactions.filter(::matchesNonDateFilters)
 
@@ -1607,6 +1626,12 @@ class OneFamilyViewModel(
             untrackedVirtualIds = filter.untrackedVirtualIds,
             fcmSettings = filter.fcmSettings,
             nowMillis = nowMillis
+        )
+
+        val refundSuggestions = AutoLearningEngine.findRefundSuggestions(
+            allScopedTransactions = allScopedTransactions,
+            settings = learningSettings,
+            rawSmsLookup = { tx -> LocalAccountDataStore.getSmsMessageForTransaction(tx)?.body.orEmpty() }
         )
 
         OneFamilyDashboardUiState(
@@ -1655,7 +1680,10 @@ class OneFamilyViewModel(
             statusBannerMessage = filter.banner,
             errorMessage = filter.error,
             canUndoLastAction = filter.canUndo,
-            householdFeatureEnabled = householdEnabled
+            householdFeatureEnabled = householdEnabled,
+            learnedMerchantRules = learnedRules,
+            autoLearningSettings = learningSettings,
+            refundSuggestions = refundSuggestions
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -2492,6 +2520,7 @@ class OneFamilyViewModel(
                 isShared = shareFlag,
                 smsSignature = candidate.id,
                 referenceNumber = parsed.reference.orEmpty(),
+                isExcludedFromExpense = candidate.suggestedExcluded,
                 transactionDateMillis = parsed.timestamp
             )
 
@@ -2755,7 +2784,20 @@ class OneFamilyViewModel(
             ).onSuccess {
                 val effectiveTitle = title.trim().ifBlank { original.title }.ifBlank { normalizedCategory }
                 val oldNormalized = ExpenseCategories.normalizeCategory(original.category)
-                if (!oldNormalized.equals(normalizedCategory, ignoreCase = true)) {
+                val categoryChanged = !oldNormalized.equals(normalizedCategory, ignoreCase = true)
+                val excludedChanged = isExcludedFromExpense != original.isExcludedFromExpense
+                val appCtx = repository.getAppContext()
+
+                var learnedHint: String? = null
+                if (categoryChanged) {
+                    val rule = LocalAccountSessionManager.learnCategoryRule(
+                        context = appCtx,
+                        rawTitle = effectiveTitle,
+                        category = normalizedCategory
+                    )
+                    if (rule != null) {
+                        learnedHint = "Learned rule: ${rule.displayName} → $normalizedCategory"
+                    }
                     maybePromptOlderMerchantCategoryUpdate(
                         updatedExpense = original.copy(
                             title = effectiveTitle,
@@ -2764,6 +2806,23 @@ class OneFamilyViewModel(
                         merchantTitle = effectiveTitle,
                         newCategory = normalizedCategory
                     )
+                }
+                if (excludedChanged) {
+                    val rule = LocalAccountSessionManager.learnExclusionRule(
+                        context = appCtx,
+                        rawTitle = effectiveTitle,
+                        excluded = isExcludedFromExpense
+                    )
+                    if (rule != null) {
+                        learnedHint = if (isExcludedFromExpense) {
+                            "Auto-exclude saved for ${rule.displayName}"
+                        } else {
+                            "Updated rule: include ${rule.displayName} in budget"
+                        }
+                    }
+                }
+                if (learnedHint != null) {
+                    _statusBanner.value = learnedHint
                 }
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "Failed to update transaction."
@@ -2775,6 +2834,20 @@ class OneFamilyViewModel(
         viewModelScope.launch {
             val targetExcluded = !expense.isExcludedFromExpense
             repository.setExpenseExcluded(expense, targetExcluded)
+                .onSuccess {
+                    val rule = LocalAccountSessionManager.learnExclusionRule(
+                        context = repository.getAppContext(),
+                        rawTitle = expense.title,
+                        excluded = targetExcluded
+                    )
+                    if (rule != null) {
+                        _statusBanner.value = if (targetExcluded) {
+                            "Auto-exclude saved for ${rule.displayName}"
+                        } else {
+                            "Updated rule: include ${rule.displayName} in budget"
+                        }
+                    }
+                }
                 .onFailure { err ->
                     _errorMessage.value = err.localizedMessage ?: "Could not update exclusion status."
                 }
@@ -2796,6 +2869,14 @@ class OneFamilyViewModel(
                 newCategory = normalizedNew
             ).onSuccess {
                 if (!oldNormalized.equals(normalizedNew, ignoreCase = true)) {
+                    val rule = LocalAccountSessionManager.learnCategoryRule(
+                        context = repository.getAppContext(),
+                        rawTitle = expense.title,
+                        category = normalizedNew
+                    )
+                    if (rule != null) {
+                        _statusBanner.value = "Learned: ${rule.displayName} → $normalizedNew"
+                    }
                     maybePromptOlderMerchantCategoryUpdate(
                         updatedExpense = expense,
                         merchantTitle = expense.title,
@@ -2921,8 +3002,152 @@ class OneFamilyViewModel(
                         repository.restoreExpense(original)
                     }
                 }
+                is UndoableSwipeAction.DeletedLearnedRule -> {
+                    LocalAccountSessionManager.restoreLearnedRule(
+                        context = repository.getAppContext(),
+                        rule = action.deletedRule
+                    )
+                }
             }
         }
+    }
+
+    // --- DETERMINISTIC AUTO-LEARNING RULES & REFUND SPEND LINKING ---
+
+    fun evaluateRulesForManualInput(
+        title: String,
+        type: String,
+        fallbackCategory: String,
+        accountName: String
+    ): RuleEvaluationResult {
+        val state = uiState.value
+        return AutoLearningEngine.evaluateIncomingTransaction(
+            title = title,
+            type = type,
+            fallbackCategory = fallbackCategory,
+            accountName = accountName,
+            rules = state.learnedMerchantRules,
+            userAccounts = state.accounts,
+            settings = state.autoLearningSettings
+        )
+    }
+
+    fun rankManualRefundCandidates(
+        creditTx: ExpenseTransaction,
+        searchQuery: String = ""
+    ): List<RefundMatchCandidate> {
+        val allScoped = uiState.value.allScopedExpenses
+        val rawBody = LocalAccountDataStore.getSmsMessageForTransaction(creditTx)?.body.orEmpty()
+        val ranked = AutoLearningEngine.rankRefundCandidatesForCredit(
+            creditTx = creditTx,
+            allExpenses = allScoped,
+            rawSmsBody = rawBody,
+            includeLowConfidence = true
+        )
+        val q = searchQuery.trim()
+        return if (q.isBlank()) {
+            ranked
+        } else {
+            ranked.filter { cand ->
+                cand.expense.title.contains(q, ignoreCase = true) ||
+                    cand.expense.category.contains(q, ignoreCase = true) ||
+                    cand.expense.accountName.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    fun linkRefundToExpense(
+        refundTx: ExpenseTransaction,
+        originalExpense: ExpenseTransaction
+    ) {
+        viewModelScope.launch {
+            repository.linkRefundToExpense(refundTx, originalExpense)
+                .onSuccess { (updatedOriginal, _) ->
+                    val sym = uiState.value.activeCurrencySymbol
+                    val netStr = String.format(Locale.getDefault(), "%.0f", updatedOriginal.effectiveExpenseAmount())
+                    _statusBanner.value = "Linked refund to '${originalExpense.title}' (Net $sym$netStr)"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.localizedMessage ?: "Could not link refund to spend."
+                }
+        }
+    }
+
+    fun unlinkRefund(transaction: ExpenseTransaction) {
+        viewModelScope.launch {
+            val allTxs = (uiState.value.allScopedExpenses + uiState.value.personalExpenses + uiState.value.sharedExpenses)
+                .distinctBy { it.id }
+
+            if (transaction.isLinkedRefundCredit) {
+                val orig = allTxs.firstOrNull { it.id == transaction.refundOfTransactionId }
+                repository.unlinkRefundFromExpense(transaction, orig)
+                    .onSuccess {
+                        _statusBanner.value = "Unlinked refund '${transaction.title}'."
+                    }
+                    .onFailure { err ->
+                        _errorMessage.value = err.localizedMessage ?: "Could not unlink refund."
+                    }
+            } else if (transaction.hasLinkedRefund) {
+                val linkedCredits = allTxs.filter {
+                    it.id in transaction.linkedRefundIds || it.refundOfTransactionId == transaction.id
+                }
+                var currentOrig: ExpenseTransaction? = transaction
+                var hadError = false
+                for (credit in linkedCredits) {
+                    val res = repository.unlinkRefundFromExpense(credit, currentOrig)
+                    res.onSuccess { (updatedOrig, _) -> currentOrig = updatedOrig }
+                        .onFailure { hadError = true }
+                }
+                if (hadError) {
+                    _errorMessage.value = "Could not unlink all linked refunds."
+                } else {
+                    _statusBanner.value = "Restored original spend for '${transaction.title}'."
+                }
+            }
+        }
+    }
+
+    fun dismissRefundSuggestion(refundTransactionId: String) {
+        LocalAccountSessionManager.dismissRefundSuggestion(
+            context = repository.getAppContext(),
+            refundTransactionId = refundTransactionId
+        )
+    }
+
+    fun clearDismissedRefundSuggestions() {
+        LocalAccountSessionManager.clearDismissedRefundSuggestions(repository.getAppContext())
+        _statusBanner.value = "Restored dismissed refund suggestions."
+    }
+
+    fun upsertLearnedRule(rule: LearnedMerchantRule) {
+        val saved = LocalAccountSessionManager.upsertLearnedRule(repository.getAppContext(), rule)
+        if (saved != null) {
+            _statusBanner.value = "Saved rule for '${saved.displayName}'."
+        }
+    }
+
+    fun toggleLearnedRuleEnabled(ruleId: String, enabled: Boolean) {
+        LocalAccountSessionManager.toggleLearnedRuleEnabled(repository.getAppContext(), ruleId, enabled)
+    }
+
+    fun deleteLearnedRule(ruleId: String) {
+        val removed = LocalAccountSessionManager.deleteLearnedRule(repository.getAppContext(), ruleId)
+        if (removed != null) {
+            _lastUndoableAction.value = UndoableSwipeAction.DeletedLearnedRule(removed)
+            _statusBanner.value = "Deleted rule '${removed.displayName}'."
+        }
+    }
+
+    fun updateAutoLearningSettings(settings: AutoLearningSettings) {
+        LocalAccountSessionManager.updateAutoLearningSettings(repository.getAppContext(), settings)
+    }
+
+    fun addCustomExcludeKeyword(keyword: String) {
+        LocalAccountSessionManager.addCustomExcludeKeyword(repository.getAppContext(), keyword)
+    }
+
+    fun removeCustomExcludeKeyword(keyword: String) {
+        LocalAccountSessionManager.removeCustomExcludeKeyword(repository.getAppContext(), keyword)
     }
 
     // --- BUDGETS & ACCOUNTS ---

@@ -39,6 +39,8 @@ class OneFamilyRepository(
 
     private var appContext: Context? = null
 
+    fun getAppContext(): Context? = appContext
+
     constructor(db: FirebaseFirestore) : this({ db }, allowLocalMode = false)
 
     constructor(context: Context) : this({
@@ -1039,6 +1041,7 @@ class OneFamilyRepository(
                             "smsSignature" to candidate.id.take(200),
                             "linkedSmsSignatures" to emptyList<String>(),
                             "referenceNumber" to parsed.reference.orEmpty().take(100),
+                            "isExcludedFromExpense" to candidate.suggestedExcluded,
                             "transactionDateMillis" to parsed.timestamp.coerceAtLeast(1L),
                             "memberUids" to memberUids,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -1199,6 +1202,9 @@ class OneFamilyRepository(
                 "linkedSmsSignatures" to cleanLinkedSigs,
                 "referenceNumber" to existing.referenceNumber.take(100),
                 "isExcludedFromExpense" to isExcludedFromExpense,
+                "refundedAmount" to existing.refundedAmount.coerceIn(0.0, amount.coerceAtLeast(0.01)),
+                "linkedRefundIds" to existing.linkedRefundIds.distinct().take(20),
+                "refundOfTransactionId" to existing.refundOfTransactionId.take(128),
                 "transactionDateMillis" to transactionDateMillis.coerceAtLeast(1L),
                 "memberUids" to memberUids,
                 "createdAt" to (existing.createdAt ?: FieldValue.serverTimestamp()),
@@ -1519,6 +1525,9 @@ class OneFamilyRepository(
             "linkedSmsSignatures" to cleanLinkedSigs,
             "referenceNumber" to expense.referenceNumber.take(100),
             "isExcludedFromExpense" to expense.isExcludedFromExpense,
+            "refundedAmount" to expense.refundedAmount.coerceIn(0.0, expense.amount.coerceAtLeast(0.01)),
+            "linkedRefundIds" to expense.linkedRefundIds.distinct().take(20),
+            "refundOfTransactionId" to expense.refundOfTransactionId.take(128),
             "transactionDateMillis" to expense.transactionDateMillis.coerceAtLeast(1L),
             "memberUids" to memberUids,
             "createdAt" to (expense.createdAt ?: FieldValue.serverTimestamp()),
@@ -1607,6 +1616,9 @@ class OneFamilyRepository(
             "linkedSmsSignatures" to cleanLinkedSigs,
             "referenceNumber" to expense.referenceNumber.take(100),
             "isExcludedFromExpense" to expense.isExcludedFromExpense,
+            "refundedAmount" to expense.refundedAmount.coerceIn(0.0, expense.amount.coerceAtLeast(0.01)),
+            "linkedRefundIds" to expense.linkedRefundIds.distinct().take(20),
+            "refundOfTransactionId" to expense.refundOfTransactionId.take(128),
             "transactionDateMillis" to expense.transactionDateMillis.coerceAtLeast(1L),
             "memberUids" to expense.memberUids.ifEmpty { listOf(uid) }.distinct().take(20),
             "createdAt" to (expense.createdAt ?: FieldValue.serverTimestamp()),
@@ -1690,6 +1702,153 @@ class OneFamilyRepository(
             notes = combinedNotes,
             updatedAt = com.google.firebase.Timestamp.now()
         )
+    }
+
+    /**
+     * Links [refundTx] (a cashback or refund credit) to [originalExpense] so the original expense's
+     * net spend is reduced by the refund amount and the refund credit is excluded from income.
+     */
+    suspend fun linkRefundToExpense(
+        refundTx: ExpenseTransaction,
+        originalExpense: ExpenseTransaction
+    ): Result<Pair<ExpenseTransaction, ExpenseTransaction>> = runCatching {
+        require(refundTx.id != originalExpense.id) { "Cannot link a transaction to itself." }
+        if (isLocalMode(originalExpense.userId) || isLocalMode(refundTx.userId)) {
+            return@runCatching LocalAccountDataStore.linkRefundToExpense(refundTx, originalExpense)
+        }
+        val uid = requireUserId()
+        val origRef = if (originalExpense.visibility == "SHARED" && originalExpense.householdId.isNotBlank()) {
+            db.collection("households").document(originalExpense.householdId)
+                .collection("shared_expenses").document(originalExpense.id)
+        } else {
+            db.collection("users").document(uid)
+                .collection("personal_expenses").document(originalExpense.id)
+        }
+        val refundRef = if (refundTx.visibility == "SHARED" && refundTx.householdId.isNotBlank()) {
+            db.collection("households").document(refundTx.householdId)
+                .collection("shared_expenses").document(refundTx.id)
+        } else {
+            db.collection("users").document(uid)
+                .collection("personal_expenses").document(refundTx.id)
+        }
+
+        val newRefundedAmount = (originalExpense.refundedAmount + refundTx.amount)
+            .coerceIn(0.0, originalExpense.amount)
+        val newLinkedIds = (originalExpense.linkedRefundIds + refundTx.id).distinct().take(20)
+
+        try {
+            val batch = db.batch()
+            batch.update(
+                origRef,
+                mapOf(
+                    "refundedAmount" to newRefundedAmount,
+                    "linkedRefundIds" to newLinkedIds,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                refundRef,
+                mapOf(
+                    "refundOfTransactionId" to originalExpense.id.take(128),
+                    "isExcludedFromExpense" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, origRef.path)
+            throw e
+        }
+
+        val updatedOriginal = originalExpense.copy(
+            refundedAmount = newRefundedAmount,
+            linkedRefundIds = newLinkedIds,
+            updatedAt = com.google.firebase.Timestamp.now()
+        )
+        val updatedRefund = refundTx.copy(
+            refundOfTransactionId = originalExpense.id,
+            isExcludedFromExpense = true,
+            updatedAt = com.google.firebase.Timestamp.now()
+        )
+        updatedOriginal to updatedRefund
+    }
+
+    /**
+     * Unlinks a previously linked refund/cashback credit from its original expense, restoring both.
+     */
+    suspend fun unlinkRefundFromExpense(
+        refundTx: ExpenseTransaction,
+        originalExpense: ExpenseTransaction?
+    ): Result<Pair<ExpenseTransaction?, ExpenseTransaction>> = runCatching {
+        if (isLocalMode(refundTx.userId) || (originalExpense != null && isLocalMode(originalExpense.userId))) {
+            return@runCatching LocalAccountDataStore.unlinkRefundFromExpense(refundTx, originalExpense)
+        }
+        val uid = requireUserId()
+        val refundRef = if (refundTx.visibility == "SHARED" && refundTx.householdId.isNotBlank()) {
+            db.collection("households").document(refundTx.householdId)
+                .collection("shared_expenses").document(refundTx.id)
+        } else {
+            db.collection("users").document(uid)
+                .collection("personal_expenses").document(refundTx.id)
+        }
+
+        val updatedOriginal = originalExpense?.let { orig ->
+            val remainingIds = orig.linkedRefundIds.filterNot { it == refundTx.id }
+            val reducedAmount = if (remainingIds.isEmpty()) {
+                0.0
+            } else {
+                (orig.refundedAmount - refundTx.amount).coerceAtLeast(0.0)
+            }
+            orig.copy(
+                refundedAmount = reducedAmount,
+                linkedRefundIds = remainingIds,
+                updatedAt = com.google.firebase.Timestamp.now()
+            )
+        }
+
+        try {
+            val batch = db.batch()
+            if (updatedOriginal != null) {
+                val origRef = if (updatedOriginal.visibility == "SHARED" && updatedOriginal.householdId.isNotBlank()) {
+                    db.collection("households").document(updatedOriginal.householdId)
+                        .collection("shared_expenses").document(updatedOriginal.id)
+                } else {
+                    db.collection("users").document(uid)
+                        .collection("personal_expenses").document(updatedOriginal.id)
+                }
+                batch.update(
+                    origRef,
+                    mapOf(
+                        "refundedAmount" to updatedOriginal.refundedAmount,
+                        "linkedRefundIds" to updatedOriginal.linkedRefundIds,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.update(
+                refundRef,
+                mapOf(
+                    "refundOfTransactionId" to "",
+                    "isExcludedFromExpense" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, refundRef.path)
+            throw e
+        }
+
+        val updatedRefund = refundTx.copy(
+            refundOfTransactionId = "",
+            isExcludedFromExpense = false,
+            updatedAt = com.google.firebase.Timestamp.now()
+        )
+        updatedOriginal to updatedRefund
     }
 
     // --- CATEGORY BUDGETS (PERSONAL & HOUSEHOLD SHARED) ---

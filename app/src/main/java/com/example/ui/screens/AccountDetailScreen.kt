@@ -244,7 +244,7 @@ fun AccountDetailScreen(
     }
 
     val periodSpent = remember(periodTransactions) {
-        periodTransactions.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
+        periodTransactions.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
     }
     val periodIncome = remember(periodTransactions) {
         periodTransactions.filter { isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
@@ -266,7 +266,7 @@ fun AccountDetailScreen(
                     !isIncomeTx(tx) &&
                     !tx.isExcludedFromExpense
             }
-            .sumOf { it.amount }
+            .sumOf { it.effectiveExpenseAmount() }
     }
     val currentCycleRangeTitle = remember(account.billingCycleDay, referenceMillis) {
         AccountLimitPeriodUtils.formatBillingCycleRange(
@@ -307,7 +307,7 @@ fun AccountDetailScreen(
                         cycleOffset = off,
                         referenceMillis = referenceMillis
                     ),
-                    spent = txsInPeriod.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount },
+                    spent = txsInPeriod.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() },
                     income = txsInPeriod.filter { isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount },
                     isSelected = off == selectedCycleOffset,
                     onClick = { selectedCycleOffset = off }
@@ -323,7 +323,7 @@ fun AccountDetailScreen(
                 AccountGraphBar(
                     key = "month_${ym.year}_${ym.month}",
                     label = ym.formatShortMonth(),
-                    spent = txsInPeriod.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount },
+                    spent = txsInPeriod.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() },
                     income = txsInPeriod.filter { isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount },
                     isSelected = off == selectedMonthOffset,
                     onClick = { selectedMonthOffset = off }
@@ -343,7 +343,7 @@ fun AccountDetailScreen(
                 val dayIndex = ((tx.transactionDateMillis - activePeriodBounds.first) / 86_400_000L)
                     .toInt()
                     .coerceIn(0, spanDays - 1)
-                buckets[dayIndex] += tx.amount
+                buckets[dayIndex] += tx.effectiveExpenseAmount()
             }
         buckets.toList()
     }

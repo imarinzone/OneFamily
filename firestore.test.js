@@ -504,6 +504,87 @@ test("Account hard-deletion: sole owner can hard-delete personal data, household
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
+test("Refund spend linking: refundedAmount, linkedRefundIds, and refundOfTransactionId allowed within bounds and rejected when invalid", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const expRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("personal_expenses")
+    .doc("orig_spend_1");
+
+  const refundRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("personal_expenses")
+    .doc("cashback_1");
+
+  await assertSucceeds(
+    expRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      title: "Amazon Shopping",
+      amount: 2000,
+      type: "EXPENSE",
+      category: "Shopping",
+      accountName: "HDFC Card ••4821",
+      paymentMode: "CARD",
+      visibility: "PERSONAL",
+      refundedAmount: 0,
+      linkedRefundIds: [],
+      refundOfTransactionId: "",
+      transactionDateMillis: 1730000000000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    refundRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      title: "Amazon Cashback",
+      amount: 400,
+      type: "INCOME",
+      category: "Cashback",
+      accountName: "HDFC Card ••4821",
+      paymentMode: "CARD",
+      visibility: "PERSONAL",
+      isExcludedFromExpense: true,
+      refundOfTransactionId: "orig_spend_1",
+      transactionDateMillis: 1730086400000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    expRef.update({
+      refundedAmount: 400,
+      linkedRefundIds: ["cashback_1"],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject refundedAmount exceeding original expense amount
+  await assertFails(
+    expRef.update({
+      refundedAmount: 2500,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Reject negative refundedAmount
+  await assertFails(
+    expRef.update({
+      refundedAmount: -50,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+
 
 
 

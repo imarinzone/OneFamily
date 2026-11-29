@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.Palette
@@ -75,6 +77,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -156,6 +159,7 @@ import com.example.data.model.AccountLimitPeriod
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
+import com.example.data.rules.RuleEvaluationResult
 import com.example.data.sms.SmsInboxReader
 import com.example.ui.components.AppTimePickerDialog
 import com.example.ui.components.CategoryBadgeGlyph
@@ -434,6 +438,11 @@ private fun InteractiveReceiptSheet(
     saveTestTag: String,
     onDelete: (() -> Unit)? = null,
     onLinkDuplicate: (() -> Unit)? = null,
+    onEvaluateLearnedRules: ((title: String, type: String, fallbackCategory: String, accountName: String) -> RuleEvaluationResult)? = null,
+    refundSummaryLabel: String? = null,
+    canLinkRefund: Boolean = false,
+    onLinkRefund: (() -> Unit)? = null,
+    onUnlinkRefund: (() -> Unit)? = null,
     onCreateAccount: (
         (
             name: String,
@@ -482,10 +491,38 @@ private fun InteractiveReceiptSheet(
     var isExcludedFromExpense by remember { mutableStateOf(initialIsExcludedFromExpense) }
     var txDateMillis by remember { mutableLongStateOf(initialDateMillis) }
     val isEditMode = showDeleteButton
+    var userEditedCategory by remember { mutableStateOf(false) }
+    var userEditedExcluded by remember { mutableStateOf(false) }
+    var autoAppliedRuleBadge by remember { mutableStateOf<String?>(null) }
     var showMoreEditDetails by remember { mutableStateOf(false) }
     var showExtraDetails by remember { mutableStateOf(initialNotes.isNotBlank() || initialTagsInput.isNotBlank()) }
     var showDatePickerModal by remember { mutableStateOf(false) }
     var showTimePickerModal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(title, type, accountName, isEditMode) {
+        if (!isEditMode && onEvaluateLearnedRules != null) {
+            val trimmed = title.trim()
+            if (trimmed.length >= 2) {
+                val evaluation = onEvaluateLearnedRules(trimmed, type, category, accountName)
+                val notices = mutableListOf<String>()
+                if (evaluation.appliedCategoryFromRule && !userEditedCategory) {
+                    category = ExpenseCategories.normalizeCategory(evaluation.resolvedCategory)
+                    notices.add("Auto-applied: ${evaluation.resolvedCategory}")
+                }
+                if (evaluation.shouldExclude && !userEditedExcluded) {
+                    isExcludedFromExpense = true
+                    notices.add(
+                        evaluation.exclusionReason?.let { "Auto-excluded: $it" } ?: "Auto-excluded by rule"
+                    )
+                } else if (!evaluation.shouldExclude && !userEditedExcluded && isExcludedFromExpense) {
+                    isExcludedFromExpense = false
+                }
+                autoAppliedRuleBadge = notices.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+            } else {
+                autoAppliedRuleBadge = null
+            }
+        }
+    }
 
     val selectableAccounts = remember(accounts, createdAccountsInSession) {
         (accounts + createdAccountsInSession).distinctBy { it.name.trim().lowercase() }
@@ -770,6 +807,7 @@ private fun InteractiveReceiptSheet(
                                         onValueChange = {
                                             customCategoryInput = it.take(40)
                                             if (it.isNotBlank()) {
+                                                userEditedCategory = true
                                                 val trimmed = ExpenseCategories.normalizeCategory(it.trim())
                                                 category = trimmed
                                                 if (ExpenseCategories.isIncomeCategory(trimmed)) {
@@ -808,6 +846,7 @@ private fun InteractiveReceiptSheet(
                                         .semantics { contentDescription = cat }
                                         .clickable {
                                             performHaptic()
+                                            userEditedCategory = true
                                             category = cat
                                             if (ExpenseCategories.isIncomeCategory(cat)) {
                                                 type = "INCOME"
@@ -898,6 +937,7 @@ private fun InteractiveReceiptSheet(
                                     .clip(RoundedCornerShape(18.dp))
                                     .clickable {
                                         performHaptic()
+                                        userEditedExcluded = true
                                         isExcludedFromExpense = !isExcludedFromExpense
                                     }
                                     .testTag("transaction_exclude_expense_row")
@@ -958,6 +998,7 @@ private fun InteractiveReceiptSheet(
                                         checked = isExcludedFromExpense,
                                         onCheckedChange = {
                                             performHaptic()
+                                            userEditedExcluded = true
                                             isExcludedFromExpense = it
                                         },
                                         modifier = Modifier.testTag("transaction_exclude_expense_switch")
@@ -1437,6 +1478,85 @@ private fun InteractiveReceiptSheet(
                             Spacer(modifier = Modifier.height(14.dp))
                             renderExcludeToggleCard()
 
+                            // 3b) Cashback / Refund Link Card in Edit Mode
+                            if (refundSummaryLabel != null || (canLinkRefund && onLinkRefund != null)) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("edit_tx_refund_link_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Savings,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (refundSummaryLabel != null) "Refund Linked" else "Cashback / Refund?",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                            Text(
+                                                text = refundSummaryLabel
+                                                    ?: "Link to an original spend to reduce its budget impact",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                        if (refundSummaryLabel != null && onUnlinkRefund != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    performHaptic()
+                                                    onUnlinkRefund()
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("edit_tx_unlink_refund_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.LinkOff,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Unlink")
+                                            }
+                                        } else if (canLinkRefund && onLinkRefund != null) {
+                                            Button(
+                                                onClick = {
+                                                    performHaptic()
+                                                    onLinkRefund()
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("edit_tx_link_refund_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Link,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Link Spend")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // 4) Collapsible "Show More" button housing all secondary edit fields
                             Spacer(modifier = Modifier.height(12.dp))
                             FilledTonalButton(
@@ -1582,6 +1702,36 @@ private fun InteractiveReceiptSheet(
                                         .weight(0.52f)
                                         .testTag(titleTestTag)
                                 )
+                            }
+
+                            AnimatedVisibility(visible = !autoAppliedRuleBadge.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
+                                        .testTag("add_tx_learned_rule_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoFixHigh,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = autoAppliedRuleBadge.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
                             }
 
                             ReceiptDashedDividerLine()
@@ -1968,6 +2118,7 @@ fun AddTransactionDialog(
             billingCycleDay: Int
         ) -> Unit
     )? = null,
+    onEvaluateLearnedRules: ((title: String, type: String, fallbackCategory: String, accountName: String) -> RuleEvaluationResult)? = null,
     onSaveExcluded: (Boolean) -> Unit = {},
     onSave: (
         title: String,
@@ -2003,6 +2154,7 @@ fun AddTransactionDialog(
         amountTestTag = "add_tx_amount_input",
         titleTestTag = "add_tx_title_input",
         saveTestTag = "save_transaction_button",
+        onEvaluateLearnedRules = onEvaluateLearnedRules,
         onCreateAccount = onCreateAccount,
         onDismiss = onDismiss,
         onSaveExcluded = onSaveExcluded,
@@ -2020,6 +2172,10 @@ fun EditTransactionDialog(
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onLinkDuplicate: (() -> Unit)? = null,
+    refundSummaryLabel: String? = null,
+    canLinkRefund: Boolean = false,
+    onLinkRefund: (() -> Unit)? = null,
+    onUnlinkRefund: (() -> Unit)? = null,
     onCreateAccount: (
         (
             name: String,
@@ -2104,6 +2260,10 @@ fun EditTransactionDialog(
         saveTestTag = "save_edited_transaction_button",
         onDelete = onDelete,
         onLinkDuplicate = onLinkDuplicate,
+        refundSummaryLabel = refundSummaryLabel,
+        canLinkRefund = canLinkRefund,
+        onLinkRefund = onLinkRefund,
+        onUnlinkRefund = onUnlinkRefund,
         onCreateAccount = onCreateAccount,
         onDismiss = onDismiss,
         onSaveExcluded = onSaveExcluded,
@@ -3808,6 +3968,12 @@ fun FirstTimeSmsSyncScreen(
     }
     var backgroundSyncAllowed by remember { mutableStateOf(initialIgnoringBatteryOpt) }
 
+    LaunchedEffect(syncState.isCompleted, syncState.isSyncing, isFromSettings) {
+        if (!isFromSettings && syncState.isCompleted && !syncState.isSyncing) {
+            onContinueToAppClick()
+        }
+    }
+
     androidx.activity.compose.BackHandler(enabled = syncState.isSyncing) {
         performHaptic()
         backPressBlockedWarning = true
@@ -4330,7 +4496,7 @@ fun FirstTimeSmsSyncScreen(
                                 Text(if (isFromSettings) "Back" else "Skip for Now")
                             }
                         }
-                    } else if (syncState.isCompleted && !syncState.isSyncing) {
+                    } else if (syncState.isCompleted && !syncState.isSyncing && isFromSettings) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -4348,17 +4514,17 @@ fun FirstTimeSmsSyncScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
-                                    contentDescription = if (isFromSettings) "Back to Settings" else "Continue to Home",
+                                    contentDescription = "Back to Settings",
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (isFromSettings) "Back to Settings" else "Continue to Home",
+                                    text = "Back to Settings",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            if (isFromSettings && onSyncAnotherPeriodClick != null) {
+                            if (onSyncAnotherPeriodClick != null) {
                                 FilledTonalButton(
                                     onClick = {
                                         performHaptic()
@@ -5382,7 +5548,7 @@ fun ExportTransactionsCsvDialog(
     }
 
     val totalExpense = remember(filteredTransactions) {
-        filteredTransactions.filter { it.type.equals("EXPENSE", ignoreCase = true) }.sumOf { it.amount }
+        filteredTransactions.filter { it.type.equals("EXPENSE", ignoreCase = true) }.sumOf { it.effectiveExpenseAmount() }
     }
     val totalIncome = remember(filteredTransactions) {
         filteredTransactions.filter { it.type.equals("INCOME", ignoreCase = true) }.sumOf { it.amount }

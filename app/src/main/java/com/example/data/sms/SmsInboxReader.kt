@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.Uri
 import android.provider.Telephony
 import com.example.data.local.LocalAccountDataStore
+import com.example.data.local.LocalAccountSessionManager
+import com.example.data.rules.AutoLearningEngine
 import com.ritesh.parser.core.ParsedBalanceUpdate
 import com.ritesh.parser.core.ParsedTransaction
+import com.ritesh.parser.core.TransactionType
 import com.ritesh.parser.core.bank.BankParserFactory
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -29,7 +32,10 @@ data class SmsCandidate(
     val suggestedCategory: String,
     val suggestedAccountName: String,
     val suggestedPaymentMode: String,
-    val isSharedByDefault: Boolean = true
+    val isSharedByDefault: Boolean = true,
+    val suggestedExcluded: Boolean = false,
+    val appliedRuleId: String? = null,
+    val autoExclusionReason: String? = null
 )
 
 data class RawSmsRow(
@@ -154,14 +160,26 @@ class SmsInboxReader(private val context: Context) {
                                                     if (bodyIdentityKey.isNotEmpty()) {
                                                         seenBodyTimestamps.getOrPut(bodyIdentityKey) { mutableListOf() }.add(timestamp)
                                                     }
-                                                    val category = BankParserFactory.inferCategory(parsed)
+                                                    val fallbackCategory = BankParserFactory.inferCategory(parsed)
+                                                    val suggestedAccount = BankParserFactory.formatAccountDisplayName(parsed)
+                                                    val merchantTitle = parsed.merchant?.takeIf { it.isNotBlank() }
+                                                        ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
+                                                    val eval = evaluateAutoLearningForSms(
+                                                        merchantTitle = merchantTitle,
+                                                        parsed = parsed,
+                                                        fallbackCategory = fallbackCategory,
+                                                        accountName = suggestedAccount
+                                                    )
                                                     val candidate = SmsCandidate(
                                                         id = signature,
                                                         parsed = parsed,
-                                                        suggestedCategory = category,
-                                                        suggestedAccountName = BankParserFactory.formatAccountDisplayName(parsed),
+                                                        suggestedCategory = eval.resolvedCategory,
+                                                        suggestedAccountName = suggestedAccount,
                                                         suggestedPaymentMode = BankParserFactory.inferPaymentMode(parsed),
-                                                        isSharedByDefault = true
+                                                        isSharedByDefault = true,
+                                                        suggestedExcluded = eval.shouldExclude,
+                                                        appliedRuleId = eval.matchedRule?.id,
+                                                        autoExclusionReason = eval.exclusionReason
                                                     )
                                                     allCandidates.add(candidate)
                                                     candidate
@@ -516,16 +534,28 @@ class SmsInboxReader(private val context: Context) {
                             seenBodyTimestamps.getOrPut(bodyIdentityKey) { mutableListOf() }.add(timestamp)
                         }
 
-                        val category = BankParserFactory.inferCategory(parsed)
+                        val fallbackCategory = BankParserFactory.inferCategory(parsed)
+                        val suggestedAccount = BankParserFactory.formatAccountDisplayName(parsed)
+                        val merchantTitle = parsed.merchant?.takeIf { it.isNotBlank() }
+                            ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
+                        val eval = evaluateAutoLearningForSms(
+                            merchantTitle = merchantTitle,
+                            parsed = parsed,
+                            fallbackCategory = fallbackCategory,
+                            accountName = suggestedAccount
+                        )
 
                         candidates.add(
                             SmsCandidate(
                                 id = signature,
                                 parsed = parsed,
-                                suggestedCategory = category,
-                                suggestedAccountName = BankParserFactory.formatAccountDisplayName(parsed),
+                                suggestedCategory = eval.resolvedCategory,
+                                suggestedAccountName = suggestedAccount,
                                 suggestedPaymentMode = BankParserFactory.inferPaymentMode(parsed),
-                                isSharedByDefault = true
+                                isSharedByDefault = true,
+                                suggestedExcluded = eval.shouldExclude,
+                                appliedRuleId = eval.matchedRule?.id,
+                                autoExclusionReason = eval.exclusionReason
                             )
                         )
                     }
@@ -562,17 +592,56 @@ class SmsInboxReader(private val context: Context) {
             body = body,
             timestamp = timestamp
         )
-        val category = BankParserFactory.inferCategory(parsed)
+        val fallbackCategory = BankParserFactory.inferCategory(parsed)
+        val suggestedAccount = BankParserFactory.formatAccountDisplayName(parsed)
+        val merchantTitle = parsed.merchant?.takeIf { it.isNotBlank() }
+            ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
+        val eval = evaluateAutoLearningForSms(
+            merchantTitle = merchantTitle,
+            parsed = parsed,
+            fallbackCategory = fallbackCategory,
+            accountName = suggestedAccount
+        )
         val isShared = defaultShared ?: true
 
         return SmsCandidate(
             id = signature,
             parsed = parsed,
-            suggestedCategory = category,
-            suggestedAccountName = BankParserFactory.formatAccountDisplayName(parsed),
+            suggestedCategory = eval.resolvedCategory,
+            suggestedAccountName = suggestedAccount,
             suggestedPaymentMode = BankParserFactory.inferPaymentMode(parsed),
-            isSharedByDefault = isShared
+            isSharedByDefault = isShared,
+            suggestedExcluded = eval.shouldExclude,
+            appliedRuleId = eval.matchedRule?.id,
+            autoExclusionReason = eval.exclusionReason
         )
+    }
+
+    private fun evaluateAutoLearningForSms(
+        merchantTitle: String,
+        parsed: ParsedTransaction,
+        fallbackCategory: String,
+        accountName: String
+    ): com.example.data.rules.RuleEvaluationResult {
+        LocalAccountSessionManager.ensureInitialized(context.applicationContext)
+        val rules = LocalAccountSessionManager.learnedMerchantRules.value
+        val settings = LocalAccountSessionManager.autoLearningSettings.value
+        val accounts = LocalAccountDataStore.getAllCachedAccounts()
+        val txType = if (parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
+        val result = AutoLearningEngine.evaluateIncomingTransaction(
+            title = merchantTitle,
+            type = txType,
+            fallbackCategory = fallbackCategory,
+            rawSmsBody = parsed.smsBody,
+            accountName = accountName,
+            rules = rules,
+            userAccounts = accounts,
+            settings = settings
+        )
+        if ((result.appliedCategoryFromRule || result.appliedExcludeFromRule) && result.matchedRule != null) {
+            LocalAccountSessionManager.recordRuleHit(context.applicationContext, result.matchedRule.id)
+        }
+        return result
     }
 
     /**

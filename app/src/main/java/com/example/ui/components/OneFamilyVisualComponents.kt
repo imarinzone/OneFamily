@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.LocalGroceryStore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MedicalServices
@@ -95,6 +96,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -166,6 +168,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -2933,6 +2936,10 @@ fun ExpenseTransactionItemCard(
     onCategoryClick: ((String) -> Unit)? = null,
     onMerchantClick: ((String) -> Unit)? = null,
     onTypeClick: ((String) -> Unit)? = null,
+    linkedRefundOriginTitle: String? = null,
+    hasRefundSuggestion: Boolean = false,
+    onLinkRefund: (() -> Unit)? = null,
+    onUnlinkRefund: (() -> Unit)? = null,
     shape: Shape? = null,
     containerColor: Color? = null
 ) {
@@ -3181,16 +3188,22 @@ fun ExpenseTransactionItemCard(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        val displayAmount = if (!isIncome && expense.hasLinkedRefund) {
+                            expense.effectiveExpenseAmount()
+                        } else {
+                            expense.amount
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
-                                text = "${if (isIncome) "+" else "-"}${formatCurrency(expense.amount, currencySymbol)}",
+                                text = "${if (isIncome) "+" else "-"}${formatCurrency(displayAmount, currencySymbol)}",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = ReceiptMonoFontFamily),
                                 fontWeight = FontWeight.Bold,
                                 color = when {
                                     expense.isExcludedFromExpense -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    !isIncome && expense.hasLinkedRefund && displayAmount <= 0.009 -> BudgetSafeGreen
                                     isIncome -> BudgetSafeGreen
                                     else -> MaterialTheme.colorScheme.onSurface
                                 },
@@ -3212,6 +3225,17 @@ fun ExpenseTransactionItemCard(
                                     )
                                 }
                             }
+                        }
+                        if (!isIncome && expense.hasLinkedRefund) {
+                            Text(
+                                text = formatCurrency(expense.amount, currencySymbol),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = ReceiptMonoFontFamily,
+                                    textDecoration = TextDecoration.LineThrough
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1
+                            )
                         }
                         Text(
                             text = formatDayMonthLabel(expense.transactionDateMillis),
@@ -3285,6 +3309,131 @@ fun ExpenseTransactionItemCard(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        if (!isIncome && expense.hasLinkedRefund) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .then(
+                                        if (onUnlinkRefund != null) {
+                                            Modifier.clickable {
+                                                performHaptic()
+                                                onUnlinkRefund()
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("refunded_tx_badge_${expense.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Savings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (expense.effectiveExpenseAmount() <= 0.009) {
+                                            "Fully Refunded"
+                                        } else {
+                                            "-${formatCurrency(expense.refundedAmount, currencySymbol)} refunded"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        if (expense.isLinkedRefundCredit) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .then(
+                                        if (onUnlinkRefund != null) {
+                                            Modifier.clickable {
+                                                performHaptic()
+                                                onUnlinkRefund()
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("linked_refund_credit_badge_${expense.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LinkOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (!linkedRefundOriginTitle.isNullOrBlank()) {
+                                            "Refund -> $linkedRefundOriginTitle"
+                                        } else {
+                                            "Linked Refund"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else if (isIncome && onLinkRefund != null && (
+                                hasRefundSuggestion ||
+                                    expense.category.equals("Cashback", ignoreCase = true) ||
+                                    expense.title.contains("refund", ignoreCase = true) ||
+                                    expense.title.contains("cashback", ignoreCase = true) ||
+                                    expense.title.contains("reversal", ignoreCase = true)
+                                )
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        performHaptic()
+                                        onLinkRefund()
+                                    }
+                                    .testTag("link_refund_pill_${expense.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Savings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Link Refund",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
                                     )
                                 }
                             }

@@ -101,6 +101,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.BudgetScope
+import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.repository.OneFamilyRepository
 import com.example.data.sms.SmsInboxContentObserver
@@ -126,7 +127,9 @@ import com.example.ui.screens.ExportTransactionsCsvDialog
 import com.example.ui.screens.FirstTimeSmsSyncScreen
 import com.example.ui.screens.HomeTabScreen
 import com.example.ui.screens.HouseholdTabScreen
+import com.example.ui.components.formatCurrency
 import com.example.ui.screens.LinkDuplicateTransactionDialog
+import com.example.ui.screens.LinkRefundToSpendDialog
 import com.example.ui.screens.MerchantCategoryBatchUpdateDialog
 import com.example.ui.screens.QuickCategoryPickerDialog
 import com.example.ui.theme.LocalAppDimens
@@ -412,6 +415,7 @@ fun OneFamilyMainShell(
     var editingTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
     var quickCategoryTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
     var linkingDuplicateTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
+    var linkingRefundTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
 
     val createCsvDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -446,6 +450,7 @@ fun OneFamilyMainShell(
                 showAddTransactionDialog = false
                 quickCategoryTransaction = null
                 linkingDuplicateTransaction = null
+                linkingRefundTransaction = null
                 if (LocalAccountSessionManager.hasCompletedInitialSmsSync(context, currentUserId)) {
                     showSmsSyncScreen = false
                 }
@@ -460,6 +465,7 @@ fun OneFamilyMainShell(
         showAddTransactionDialog = false
         quickCategoryTransaction = null
         linkingDuplicateTransaction = null
+        linkingRefundTransaction = null
         editingTransaction = null
         selectedAccountDetailId = null
         showAllTransactionsPage = false
@@ -620,8 +626,16 @@ fun OneFamilyMainShell(
                 onContinueToAppClick = {
                     LocalAccountSessionManager.setInitialSmsSyncCompleted(context, currentUserId, true)
                     viewModel.resetSmsSyncProgress()
+                    val wasFromSettings = smsSyncOpenedFromSettings
                     smsSyncOpenedFromSettings = false
                     showSmsSyncScreen = false
+                    if (!wasFromSettings) {
+                        showAllTransactionsPage = false
+                        selectedAccountDetailId = null
+                        coroutineScope.launch {
+                            pagerState.scrollToPage(OneFamilyNavTab.HOME.ordinal)
+                        }
+                    }
                 },
                 onSkipClick = {
                     viewModel.cancelSmsSync()
@@ -816,7 +830,19 @@ fun OneFamilyMainShell(
                                         onToggleExcludeTransaction = { viewModel.toggleTransactionExcluded(it) },
                                         onLinkDuplicateTransaction = { linkingDuplicateTransaction = it },
                                         onDeleteTransaction = { viewModel.deleteTransaction(it) },
-                                        onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() }
+                                        onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() },
+                                        onReviewRefundSuggestion = { suggestion ->
+                                            linkingRefundTransaction = suggestion.refundTransaction
+                                        },
+                                        onDismissRefundSuggestion = { txId ->
+                                            viewModel.dismissRefundSuggestion(txId)
+                                        },
+                                        onLinkRefundTransaction = { tx ->
+                                            linkingRefundTransaction = tx
+                                        },
+                                        onUnlinkRefundTransaction = { tx ->
+                                            viewModel.unlinkRefund(tx)
+                                        }
                                     )
                                 }
                             }
@@ -887,6 +913,12 @@ fun OneFamilyMainShell(
                                                     uiState.selectedScope == BudgetScope.HOUSEHOLD_SHARED &&
                                                     uiState.household != null
                                             )
+                                        },
+                                        onReviewRefundSuggestion = { suggestion ->
+                                            linkingRefundTransaction = suggestion.refundTransaction
+                                        },
+                                        onDismissRefundSuggestion = { txId ->
+                                            viewModel.dismissRefundSuggestion(txId)
                                         }
                                     )
 
@@ -926,7 +958,19 @@ fun OneFamilyMainShell(
                                         onToggleExcludeTransaction = { viewModel.toggleTransactionExcluded(it) },
                                         onLinkDuplicateTransaction = { linkingDuplicateTransaction = it },
                                         onDeleteTransaction = { viewModel.deleteTransaction(it) },
-                                        onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() }
+                                        onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() },
+                                        onReviewRefundSuggestion = { suggestion ->
+                                            linkingRefundTransaction = suggestion.refundTransaction
+                                        },
+                                        onDismissRefundSuggestion = { txId ->
+                                            viewModel.dismissRefundSuggestion(txId)
+                                        },
+                                        onLinkRefundTransaction = { tx ->
+                                            linkingRefundTransaction = tx
+                                        },
+                                        onUnlinkRefundTransaction = { tx ->
+                                            viewModel.unlinkRefund(tx)
+                                        }
                                     )
 
                                     OneFamilyNavTab.ACCOUNTS -> AccountsTabScreen(
@@ -1034,6 +1078,27 @@ fun OneFamilyMainShell(
                                         onOpenSpendReport = { period ->
                                             viewModel.applySpendReportFilter(period)
                                             navigateToTab(OneFamilyNavTab.TRANSACTIONS)
+                                        },
+                                        onUpdateAutoLearningSettings = { settings ->
+                                            viewModel.updateAutoLearningSettings(settings)
+                                        },
+                                        onUpsertLearnedRule = { rule ->
+                                            viewModel.upsertLearnedRule(rule)
+                                        },
+                                        onToggleLearnedRuleEnabled = { ruleId, enabled ->
+                                            viewModel.toggleLearnedRuleEnabled(ruleId, enabled)
+                                        },
+                                        onDeleteLearnedRule = { ruleId ->
+                                            viewModel.deleteLearnedRule(ruleId)
+                                        },
+                                        onAddCustomExcludeKeyword = { kw ->
+                                            viewModel.addCustomExcludeKeyword(kw)
+                                        },
+                                        onRemoveCustomExcludeKeyword = { kw ->
+                                            viewModel.removeCustomExcludeKeyword(kw)
+                                        },
+                                        onClearDismissedRefunds = {
+                                            viewModel.clearDismissedRefundSuggestions()
                                         }
                                     )
                                 }
@@ -1179,6 +1244,14 @@ fun OneFamilyMainShell(
                     context = context
                 )
             },
+            onEvaluateLearnedRules = { title, type, fallbackCat, accName ->
+                viewModel.evaluateRulesForManualInput(
+                    title = title,
+                    type = type,
+                    fallbackCategory = fallbackCat,
+                    accountName = accName
+                )
+            },
             onSaveExcluded = { pendingAddExcluded = it },
             onSave = { title, amount, type, category, accountName, paymentMode, tagsInput, notes, isShared, txDateMillis ->
                 viewModel.addManualTransaction(
@@ -1203,6 +1276,28 @@ fun OneFamilyMainShell(
     if (editingTransaction != null) {
         val txToEdit = editingTransaction!!
         var pendingEditExcluded by remember(txToEdit.id) { mutableStateOf(txToEdit.isExcludedFromExpense) }
+        val isIncomeEdit = txToEdit.type.equals("INCOME", ignoreCase = true) ||
+            ExpenseCategories.isIncomeCategory(txToEdit.category)
+        val refundOriginTitle = remember(txToEdit.id, txToEdit.refundOfTransactionId, uiState.allScopedExpenses) {
+            if (txToEdit.refundOfTransactionId.isNotBlank()) {
+                uiState.allScopedExpenses.firstOrNull { it.id == txToEdit.refundOfTransactionId }?.title
+            } else {
+                null
+            }
+        }
+        val refundSummaryLabel = when {
+            txToEdit.isLinkedRefundCredit -> if (!refundOriginTitle.isNullOrBlank()) {
+                "Linked to '$refundOriginTitle' · Reduces original spend"
+            } else {
+                "Linked to an original spend · Reduces budget total"
+            }
+            !isIncomeEdit && txToEdit.hasLinkedRefund -> {
+                "Reduced by ${formatCurrency(txToEdit.refundedAmount, currency)} (Net ${formatCurrency(txToEdit.effectiveExpenseAmount(), currency)})"
+            }
+            else -> null
+        }
+        val canLinkAsRefund = isIncomeEdit && !txToEdit.isLinkedRefundCredit
+
         EditTransactionDialog(
             transaction = txToEdit,
             hasHousehold = activeHasHousehold,
@@ -1217,6 +1312,24 @@ fun OneFamilyMainShell(
             onLinkDuplicate = {
                 editingTransaction = null
                 linkingDuplicateTransaction = txToEdit
+            },
+            refundSummaryLabel = refundSummaryLabel,
+            canLinkRefund = canLinkAsRefund,
+            onLinkRefund = if (canLinkAsRefund) {
+                {
+                    editingTransaction = null
+                    linkingRefundTransaction = txToEdit
+                }
+            } else {
+                null
+            },
+            onUnlinkRefund = if (txToEdit.isLinkedRefundCredit || txToEdit.hasLinkedRefund) {
+                {
+                    viewModel.unlinkRefund(txToEdit)
+                    editingTransaction = null
+                }
+            } else {
+                null
             },
             onCreateAccount = { name, bankName, accountType, lastFour, balance, creditLimit, linkedBankId, linkedBankName, spendLimit, billingCycleDay ->
                 viewModel.saveFinancialAccount(
@@ -1252,6 +1365,26 @@ fun OneFamilyMainShell(
                 )
                 editingTransaction = null
             }
+        )
+    }
+
+    if (linkingRefundTransaction != null) {
+        val refundTx = linkingRefundTransaction!!
+        LinkRefundToSpendDialog(
+            refundTx = refundTx,
+            currencySymbol = currency,
+            rankCandidates = { query ->
+                viewModel.rankManualRefundCandidates(refundTx, query)
+            },
+            onConfirmLink = { chosenExpense ->
+                viewModel.linkRefundToExpense(refundTx, chosenExpense)
+                linkingRefundTransaction = null
+            },
+            onDismissAsNotRefund = {
+                viewModel.dismissRefundSuggestion(refundTx.id)
+                linkingRefundTransaction = null
+            },
+            onDismiss = { linkingRefundTransaction = null }
         )
     }
 

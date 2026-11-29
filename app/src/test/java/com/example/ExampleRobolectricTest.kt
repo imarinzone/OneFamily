@@ -1063,12 +1063,14 @@ class ExampleRobolectricTest {
             )
         )
 
+        var autoContinuedToHome = false
+
         composeTestRule.setContent {
             OneFamilyTheme {
                 FirstTimeSmsSyncScreen(
                     syncState = currentSyncState,
                     onStartSyncClick = {},
-                    onContinueToAppClick = {},
+                    onContinueToAppClick = { autoContinuedToHome = true },
                     onSkipClick = {},
                     currencySymbol = "₹"
                 )
@@ -1134,14 +1136,19 @@ class ExampleRobolectricTest {
             animBounds.top > badgeBounds.bottom
         )
 
-        // 3. After scanning completes (`isSyncing = false, isCompleted = true`): animation is hidden again
+        // 3. After scanning completes (`isSyncing = false, isCompleted = true`): animation is hidden,
+        // Continue to Home button is omitted on onboarding, and Home opens automatically
         currentSyncState = currentSyncState.copy(isSyncing = false, isCompleted = true, readSmsCount = 120)
         composeTestRule.waitForIdle()
         assertTrue(
             "Expected scanning animation to be hidden once scanning finishes",
             composeTestRule.onAllNodesWithTag("sms_transaction_reading_animation").fetchSemanticsNodes().isEmpty()
         )
-        composeTestRule.onNodeWithTag("finish_sms_sync_continue_button").assertIsDisplayed()
+        assertTrue(
+            "Expected Continue to Home button to be removed on onboarding completion",
+            composeTestRule.onAllNodesWithTag("finish_sms_sync_continue_button").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue("Expected onboarding SMS sync completion to auto-navigate to Home", autoContinuedToHome)
     }
 
     @Test

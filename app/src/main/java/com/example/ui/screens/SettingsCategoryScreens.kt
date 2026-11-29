@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
@@ -141,6 +142,7 @@ enum class SettingsCategory(
     FAMILY("Family Household", Icons.Outlined.Groups),
     NOTIFICATIONS("Notifications", Icons.Outlined.Notifications),
     SMS_SYNC("SMS Sync", Icons.Default.Sync),
+    LEARNED_RULES("Learned Rules", Icons.Default.Rule),
     CURRENCY_DATA("Currency & Export", Icons.Default.CurrencyExchange),
     ADVANCED("Advanced", Icons.Outlined.Tune)
 }
@@ -156,6 +158,8 @@ internal fun SettingsCategoryListPage(
     smsSyncCustomRange: Pair<Long, Long>?,
     currency: String,
     expertModeEnabled: Boolean,
+    learnedRulesCount: Int = 0,
+    selfTransfersAutoExcluded: Boolean = true,
     onSelectCategory: (SettingsCategory) -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -201,6 +205,16 @@ internal fun SettingsCategoryListPage(
                 }
                 SettingsCategory.NOTIFICATIONS -> "Alerts, summary timings, and limit threshold"
                 SettingsCategory.SMS_SYNC -> "${smsSyncPeriodOption.formatRangeSummary(smsSyncCustomRange)} · Bank & UPI receipts"
+                SettingsCategory.LEARNED_RULES -> buildString {
+                    if (learnedRulesCount > 0) {
+                        append("$learnedRulesCount merchant ${if (learnedRulesCount == 1) "rule" else "rules"}")
+                        if (selfTransfersAutoExcluded) append(" · Self-transfers auto-excluded")
+                    } else if (selfTransfersAutoExcluded) {
+                        append("Auto-categorize, self-transfers & refund matching")
+                    } else {
+                        append("Auto-categorize, auto-exclude & refund rules")
+                    }
+                }
                 SettingsCategory.CURRENCY_DATA -> "Preferred currency ($currency) and CSV export"
                 SettingsCategory.ADVANCED -> if (expertModeEnabled) {
                     "Crash analytics and diagnostics enabled"

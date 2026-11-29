@@ -142,6 +142,9 @@ import com.example.data.model.NotificationSubCategory
 import com.example.data.model.WallpaperColorAccent
 import com.example.data.model.WallpaperDensity
 import com.example.data.model.WallpaperPatternStyle
+import com.example.data.rules.AutoLearningSettings
+import com.example.data.rules.LearnedMerchantRule
+import com.example.data.rules.RefundLinkSuggestion
 import com.example.ui.viewmodel.AccountLimitPeriodUtils
 import com.example.ui.components.AccountsCarouselStrip
 import com.example.ui.components.AppDatePickerDialog
@@ -228,7 +231,7 @@ private fun buildCategorySubTabItems(uiState: OneFamilyDashboardUiState): List<C
                 .map { (cat, list) ->
                     CategorySubTabItem(
                         category = cat,
-                        spent = list.sumOf { it.amount },
+                        spent = list.sumOf { it.effectiveExpenseAmount() },
                         spendCount = list.size,
                         budgetLimit = 0.0
                     )
@@ -293,7 +296,11 @@ private fun buildMerchantSubTabItems(uiState: OneFamilyDashboardUiState): List<M
                 val displayName = list.first().title.trim().ifBlank { "Unknown Merchant" }
                 MerchantSubTabItem(
                     merchantName = displayName,
-                    totalAmount = list.sumOf { it.amount },
+                    totalAmount = list.sumOf { tx ->
+                        val isInc = tx.type.equals("INCOME", ignoreCase = true) ||
+                            ExpenseCategories.isIncomeCategory(tx.category)
+                        if (isInc) tx.amount else tx.effectiveExpenseAmount()
+                    },
                     transactionCount = list.size,
                     primaryCategory = list.firstOrNull()?.category ?: "Shopping"
                 )
@@ -366,7 +373,7 @@ private fun computeFilteredMonthlyBarsForDisplay(
                 monthTxs.filter {
                     !(it.type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(it.category)) &&
                         !it.isExcludedFromExpense
-                }.sumOf { it.amount }
+                }.sumOf { it.effectiveExpenseAmount() }
             }
             val incSum = if (uiState.selectedTypeFilter.equals("EXCLUDED", ignoreCase = true)) {
                 monthTxs.filter {
@@ -634,7 +641,9 @@ fun HomeTabScreen(
     @Suppress("UNUSED_PARAMETER") onDeleteTransaction: (ExpenseTransaction) -> Unit = {},
     onUndoLastSwipeAction: () -> Unit = {},
     onOpenAllTransactionsPage: () -> Unit = {},
-    onSaveCategoryBudgetInline: (String, Double) -> Unit = { _, _ -> }
+    onSaveCategoryBudgetInline: (String, Double) -> Unit = { _, _ -> },
+    onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
+    onDismissRefundSuggestion: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val dimens = LocalAppDimens.current
@@ -769,6 +778,21 @@ fun HomeTabScreen(
                     onOpenTransactionsClick = onOpenAllTransactionsPage,
                     onQuickAddClick = onAddTransactionClick,
                     onEditBudgetClick = onEditMonthlyBudget
+                )
+            }
+        }
+
+        // 3b. Cashback / Refund Spend-Linking Suggestion Banner (Always asks user before linking)
+        if (uiState.refundSuggestions.isNotEmpty()) {
+            item(key = "home_refund_suggestion_banner") {
+                RefundSuggestionHomeBanner(
+                    suggestions = uiState.refundSuggestions,
+                    currencySymbol = currency,
+                    onReviewAndLink = onReviewRefundSuggestion,
+                    onDismissSuggestion = onDismissRefundSuggestion,
+                    modifier = Modifier
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .padding(bottom = 12.dp)
                 )
             }
         }
@@ -1681,11 +1705,22 @@ fun AllTransactionsScreen(
     onToggleExcludeTransaction: (ExpenseTransaction) -> Unit = {},
     onLinkDuplicateTransaction: (ExpenseTransaction) -> Unit = {},
     onDeleteTransaction: (ExpenseTransaction) -> Unit = {},
-    onUndoLastSwipeAction: () -> Unit = {}
+    onUndoLastSwipeAction: () -> Unit = {},
+    onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
+    onDismissRefundSuggestion: (String) -> Unit = {},
+    onLinkRefundTransaction: (ExpenseTransaction) -> Unit = {},
+    onUnlinkRefundTransaction: (ExpenseTransaction) -> Unit = {}
 ) {
     val dimens = LocalAppDimens.current
     val currency = uiState.activeCurrencySymbol
     val performHaptic = rememberAppHapticPerformer()
+
+    val txTitleById = remember(uiState.allScopedExpenses) {
+        uiState.allScopedExpenses.associate { it.id to it.title }
+    }
+    val suggestedRefundIds = remember(uiState.refundSuggestions) {
+        uiState.refundSuggestions.map { it.refundTransaction.id }.toSet()
+    }
 
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var monthStripVisible by rememberSaveable { mutableStateOf(true) }
@@ -2221,6 +2256,14 @@ fun AllTransactionsScreen(
                                     onQuickChangeCategory = { onQuickChangeCategory(expense) },
                                     availableCategories = uiState.availableCategories,
                                     onTagClick = { clickedTag -> onSelectTag(clickedTag) },
+                                    linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
+                                    hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                    onLinkRefund = { onLinkRefundTransaction(expense) },
+                                    onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
+                                        { onUnlinkRefundTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
                                     shape = groupedCardShape(index = idx, count = uiState.filteredExpenses.size),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                                 )
@@ -2315,6 +2358,14 @@ fun AllTransactionsScreen(
                                     onQuickChangeCategory = { onQuickChangeCategory(expense) },
                                     availableCategories = uiState.availableCategories,
                                     onTagClick = { clickedTag -> onSelectTag(clickedTag) },
+                                    linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
+                                    hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                    onLinkRefund = { onLinkRefundTransaction(expense) },
+                                    onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
+                                        { onUnlinkRefundTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
                                     shape = groupedCardShape(index = idx, count = uiState.filteredExpenses.size),
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                                 )
@@ -2325,6 +2376,20 @@ fun AllTransactionsScreen(
             }
 
             TransactionPageSubTab.TRANSACTIONS -> {
+                if (uiState.refundSuggestions.isNotEmpty()) {
+                    item(key = "transactions_refund_suggestion_banner") {
+                        RefundSuggestionHomeBanner(
+                            suggestions = uiState.refundSuggestions,
+                            currencySymbol = currency,
+                            onReviewAndLink = onReviewRefundSuggestion,
+                            onDismissSuggestion = onDismissRefundSuggestion,
+                            modifier = Modifier
+                                .padding(horizontal = dimens.horizontalPadding)
+                                .padding(bottom = 10.dp)
+                        )
+                    }
+                }
+
                 // Circular Spend / Budget Ring Gauge + Clickable Income | Budget Summary
                 item {
                     CircularSpendBudgetRingGauge(
@@ -2493,6 +2558,14 @@ fun AllTransactionsScreen(
                                 onQuickChangeCategory = { onQuickChangeCategory(expense) },
                                 availableCategories = uiState.availableCategories,
                                 onTagClick = { clickedTag -> onSelectTag(clickedTag) },
+                                linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
+                                hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                onLinkRefund = { onLinkRefundTransaction(expense) },
+                                onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
+                                    { onUnlinkRefundTransaction(expense) }
+                                } else {
+                                    null
+                                },
                                 shape = groupedCardShape(index = idx, count = uiState.filteredExpenses.size),
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
@@ -2560,7 +2633,14 @@ fun HouseholdTabScreen(
     onInviteByEmail: (String) -> Unit,
     onAcceptEmailInvite: (Household) -> Unit,
     initialCategory: SettingsCategory? = null,
-    onOpenSpendReport: (com.example.data.sms.SpendSummaryPeriod) -> Unit = {}
+    onOpenSpendReport: (com.example.data.sms.SpendSummaryPeriod) -> Unit = {},
+    onUpdateAutoLearningSettings: (AutoLearningSettings) -> Unit = {},
+    onUpsertLearnedRule: (LearnedMerchantRule) -> Unit = {},
+    onToggleLearnedRuleEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteLearnedRule: (String) -> Unit = {},
+    onAddCustomExcludeKeyword: (String) -> Unit = {},
+    onRemoveCustomExcludeKeyword: (String) -> Unit = {},
+    onClearDismissedRefunds: () -> Unit = {}
 ) {
     val clipboardManager = LocalClipboardManager.current
     val performHaptic = rememberAppHapticPerformer()
@@ -2682,6 +2762,9 @@ fun HouseholdTabScreen(
                 smsSyncCustomRange = smsSyncCustomRange,
                 currency = currency,
                 expertModeEnabled = expertFeatureFlags.expertModeEnabled,
+                learnedRulesCount = uiState.learnedMerchantRules.size,
+                selfTransfersAutoExcluded = uiState.autoLearningSettings.autoExcludeSelfTransfersEnabled ||
+                    uiState.autoLearningSettings.autoExcludeCardBillsEnabled,
                 onSelectCategory = { selectedCategory = it }
             )
         } else {
@@ -2738,6 +2821,20 @@ fun HouseholdTabScreen(
                 onSelectSmsSyncCustomRange = onSelectSmsSyncCustomRange,
                 onOpenCustomRangePicker = { showSmsCustomRangePicker = true },
                 onScanSmsClick = onScanSmsClick,
+                onBackClick = { selectedCategory = null }
+            )
+
+            SettingsCategory.LEARNED_RULES -> LearnedRulesSettingsPage(
+                rules = uiState.learnedMerchantRules,
+                settings = uiState.autoLearningSettings,
+                availableCategories = uiState.availableCategories,
+                onUpdateSettings = onUpdateAutoLearningSettings,
+                onUpsertRule = onUpsertLearnedRule,
+                onToggleRuleEnabled = onToggleLearnedRuleEnabled,
+                onDeleteRule = onDeleteLearnedRule,
+                onAddCustomExcludeKeyword = onAddCustomExcludeKeyword,
+                onRemoveCustomExcludeKeyword = onRemoveCustomExcludeKeyword,
+                onClearDismissedRefunds = onClearDismissedRefunds,
                 onBackClick = { selectedCategory = null }
             )
 

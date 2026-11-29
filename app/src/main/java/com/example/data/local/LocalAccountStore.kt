@@ -17,6 +17,9 @@ import com.example.data.model.WallpaperColorAccent
 import com.example.data.model.WallpaperDensity
 import com.example.data.model.WallpaperPatternStyle
 import com.example.data.model.WallpaperSettings
+import com.example.data.rules.AutoLearningSettings
+import com.example.data.rules.LearnedMerchantRule
+import com.example.data.rules.MerchantFingerprinter
 import com.example.data.sms.SmsCandidate
 import com.google.firebase.Timestamp
 import com.ritesh.parser.core.TransactionType
@@ -61,6 +64,8 @@ object LocalAccountSessionManager {
     private const val KEY_UNTRACKED_VIRTUAL_ACCOUNTS = "untracked_virtual_accounts_json"
     private const val KEY_DELETED_RESET_KEYS = "deleted_account_reset_keys_json"
     private const val KEY_BILL_REMINDERS = "bill_reminders_json"
+    private const val KEY_LEARNED_MERCHANT_RULES = "learned_merchant_rules_json"
+    private const val KEY_AUTO_LEARNING_SETTINGS = "auto_learning_settings_json"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -118,6 +123,12 @@ object LocalAccountSessionManager {
     private val _billReminders = MutableStateFlow<List<BillReminder>>(emptyList())
     val billReminders: StateFlow<List<BillReminder>> = _billReminders.asStateFlow()
 
+    private val _learnedMerchantRules = MutableStateFlow<List<LearnedMerchantRule>>(emptyList())
+    val learnedMerchantRules: StateFlow<List<LearnedMerchantRule>> = _learnedMerchantRules.asStateFlow()
+
+    private val _autoLearningSettings = MutableStateFlow(AutoLearningSettings())
+    val autoLearningSettings: StateFlow<AutoLearningSettings> = _autoLearningSettings.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
 
@@ -155,9 +166,312 @@ object LocalAccountSessionManager {
             _hiddenVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_HIDDEN_VIRTUAL_ACCOUNTS, null))
             _untrackedVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_UNTRACKED_VIRTUAL_ACCOUNTS, null))
             _billReminders.value = decodeBillReminders(prefs.getString(KEY_BILL_REMINDERS, null))
+            _learnedMerchantRules.value = decodeLearnedMerchantRules(prefs.getString(KEY_LEARNED_MERCHANT_RULES, null))
+            _autoLearningSettings.value = decodeAutoLearningSettings(prefs.getString(KEY_AUTO_LEARNING_SETTINGS, null))
             initialized = true
         }
     }
+
+    fun learnCategoryRule(
+        context: Context?,
+        rawTitle: String,
+        category: String
+    ): LearnedMerchantRule? {
+        if (context != null) ensureInitialized(context)
+        val key = MerchantFingerprinter.normalizeMerchantKey(rawTitle)
+        if (MerchantFingerprinter.isGenericMerchantKey(key)) return null
+        val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(category)
+        if (normalizedCat.equals("Unknown", ignoreCase = true)) return null
+        val tokens = MerchantFingerprinter.extractSignificantTokens(rawTitle)
+        val now = System.currentTimeMillis()
+        val existing = _learnedMerchantRules.value.firstOrNull { it.merchantKey.equals(key, ignoreCase = true) }
+        val updatedRule = if (existing != null) {
+            existing.copy(
+                matchTokens = (existing.matchTokens + tokens).distinct().take(6),
+                sampleTitle = rawTitle.trim().take(120).ifBlank { existing.sampleTitle },
+                learnedCategory = normalizedCat,
+                isEnabled = true,
+                updatedAtMillis = now
+            )
+        } else {
+            LearnedMerchantRule(
+                id = "rule_${UUID.randomUUID().toString().take(10)}",
+                merchantKey = key,
+                matchTokens = tokens,
+                displayName = MerchantFingerprinter.displayLabel(rawTitle),
+                sampleTitle = rawTitle.trim().take(120),
+                learnedCategory = normalizedCat,
+                autoExclude = false,
+                explicitExcludeOverride = false,
+                isEnabled = true,
+                isUserCreated = false,
+                hitCount = 0,
+                updatedAtMillis = now
+            )
+        }
+        val nextList = (_learnedMerchantRules.value.filterNot { it.id == updatedRule.id } + updatedRule)
+            .sortedByDescending { it.updatedAtMillis }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+        return updatedRule
+    }
+
+    fun learnExclusionRule(
+        context: Context?,
+        rawTitle: String,
+        excluded: Boolean
+    ): LearnedMerchantRule? {
+        if (context != null) ensureInitialized(context)
+        val key = MerchantFingerprinter.normalizeMerchantKey(rawTitle)
+        if (MerchantFingerprinter.isGenericMerchantKey(key)) return null
+        val tokens = MerchantFingerprinter.extractSignificantTokens(rawTitle)
+        val now = System.currentTimeMillis()
+        val existing = _learnedMerchantRules.value.firstOrNull { it.merchantKey.equals(key, ignoreCase = true) }
+        val updatedRule = if (existing != null) {
+            existing.copy(
+                matchTokens = (existing.matchTokens + tokens).distinct().take(6),
+                sampleTitle = rawTitle.trim().take(120).ifBlank { existing.sampleTitle },
+                autoExclude = excluded,
+                explicitExcludeOverride = true,
+                isEnabled = true,
+                updatedAtMillis = now
+            )
+        } else {
+            LearnedMerchantRule(
+                id = "rule_${UUID.randomUUID().toString().take(10)}",
+                merchantKey = key,
+                matchTokens = tokens,
+                displayName = MerchantFingerprinter.displayLabel(rawTitle),
+                sampleTitle = rawTitle.trim().take(120),
+                learnedCategory = "",
+                autoExclude = excluded,
+                explicitExcludeOverride = true,
+                isEnabled = true,
+                isUserCreated = false,
+                hitCount = 0,
+                updatedAtMillis = now
+            )
+        }
+        val nextList = (_learnedMerchantRules.value.filterNot { it.id == updatedRule.id } + updatedRule)
+            .sortedByDescending { it.updatedAtMillis }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+        return updatedRule
+    }
+
+    fun upsertLearnedRule(context: Context?, rule: LearnedMerchantRule): LearnedMerchantRule? {
+        if (context != null) ensureInitialized(context)
+        val rawName = rule.displayName.ifBlank { rule.merchantKey }.trim()
+        val key = MerchantFingerprinter.normalizeMerchantKey(rawName)
+        if (key.length < 2) return null
+        val tokens = rule.matchTokens.ifEmpty { MerchantFingerprinter.extractSignificantTokens(rawName) }
+        val cleanCategory = rule.learnedCategory.trim().takeIf { it.isNotBlank() }
+            ?.let { com.example.data.model.ExpenseCategories.normalizeCategory(it) }
+            .orEmpty()
+        val finalRule = rule.copy(
+            id = rule.id.ifBlank { "rule_${UUID.randomUUID().toString().take(10)}" },
+            merchantKey = key,
+            matchTokens = tokens,
+            displayName = rawName.take(60),
+            sampleTitle = rule.sampleTitle.ifBlank { rawName }.take(120),
+            learnedCategory = cleanCategory,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val nextList = (_learnedMerchantRules.value.filterNot {
+            it.id == finalRule.id || it.merchantKey.equals(finalRule.merchantKey, ignoreCase = true)
+        } + finalRule).sortedByDescending { it.updatedAtMillis }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+        return finalRule
+    }
+
+    fun toggleLearnedRuleEnabled(context: Context?, ruleId: String, enabled: Boolean) {
+        if (context != null) ensureInitialized(context)
+        val nextList = _learnedMerchantRules.value.map { rule ->
+            if (rule.id == ruleId) rule.copy(isEnabled = enabled, updatedAtMillis = System.currentTimeMillis()) else rule
+        }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+    }
+
+    fun deleteLearnedRule(context: Context?, ruleId: String): LearnedMerchantRule? {
+        if (context != null) ensureInitialized(context)
+        val removed = _learnedMerchantRules.value.firstOrNull { it.id == ruleId } ?: return null
+        val nextList = _learnedMerchantRules.value.filterNot { it.id == ruleId }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+        return removed
+    }
+
+    fun restoreLearnedRule(context: Context?, rule: LearnedMerchantRule) {
+        if (context != null) ensureInitialized(context)
+        val nextList = (_learnedMerchantRules.value.filterNot { it.id == rule.id } + rule)
+            .sortedByDescending { it.updatedAtMillis }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+    }
+
+    fun recordRuleHit(context: Context?, ruleId: String) {
+        if (ruleId.isBlank()) return
+        val current = _learnedMerchantRules.value
+        if (current.none { it.id == ruleId }) return
+        val nextList = current.map { rule ->
+            if (rule.id == ruleId) rule.copy(hitCount = rule.hitCount + 1) else rule
+        }
+        _learnedMerchantRules.value = nextList
+        if (context != null) saveLearnedMerchantRules(context, nextList)
+    }
+
+    fun updateAutoLearningSettings(context: Context?, settings: AutoLearningSettings) {
+        if (context != null) ensureInitialized(context)
+        val normalized = settings.copy(
+            customExcludeKeywords = settings.customExcludeKeywords
+                .map { it.trim().take(40) }
+                .filter { it.length >= 2 }
+                .distinctBy { it.lowercase() }
+                .take(40),
+            dismissedRefundTransactionIds = settings.dismissedRefundTransactionIds
+                .filter { it.isNotBlank() }
+                .take(250)
+                .toSet()
+        )
+        _autoLearningSettings.value = normalized
+        if (context != null) saveAutoLearningSettings(context, normalized)
+    }
+
+    fun addCustomExcludeKeyword(context: Context?, keyword: String) {
+        val clean = keyword.trim().take(40)
+        if (clean.length < 2) return
+        val cur = _autoLearningSettings.value
+        updateAutoLearningSettings(context, cur.copy(customExcludeKeywords = cur.customExcludeKeywords + clean))
+    }
+
+    fun removeCustomExcludeKeyword(context: Context?, keyword: String) {
+        val cur = _autoLearningSettings.value
+        updateAutoLearningSettings(
+            context,
+            cur.copy(customExcludeKeywords = cur.customExcludeKeywords.filterNot { it.equals(keyword, ignoreCase = true) })
+        )
+    }
+
+    fun dismissRefundSuggestion(context: Context?, refundTransactionId: String) {
+        if (refundTransactionId.isBlank()) return
+        val cur = _autoLearningSettings.value
+        updateAutoLearningSettings(
+            context,
+            cur.copy(dismissedRefundTransactionIds = cur.dismissedRefundTransactionIds + refundTransactionId)
+        )
+    }
+
+    fun clearDismissedRefundSuggestions(context: Context?) {
+        val cur = _autoLearningSettings.value
+        updateAutoLearningSettings(context, cur.copy(dismissedRefundTransactionIds = emptySet()))
+    }
+
+    private fun saveLearnedMerchantRules(context: Context, items: List<LearnedMerchantRule>) {
+        val arr = JSONArray()
+        items.forEach { r ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("merchantKey", r.merchantKey)
+                    put("matchTokens", JSONArray(r.matchTokens))
+                    put("displayName", r.displayName)
+                    put("sampleTitle", r.sampleTitle)
+                    put("learnedCategory", r.learnedCategory)
+                    put("autoExclude", r.autoExclude)
+                    put("explicitExcludeOverride", r.explicitExcludeOverride)
+                    put("isEnabled", r.isEnabled)
+                    put("isUserCreated", r.isUserCreated)
+                    put("hitCount", r.hitCount)
+                    put("updatedAtMillis", r.updatedAtMillis)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_LEARNED_MERCHANT_RULES, arr.toString()).apply()
+    }
+
+    private fun decodeLearnedMerchantRules(raw: String?): List<LearnedMerchantRule> = runCatching {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val key = o.optString("merchantKey", "").trim()
+                if (key.isNotBlank()) {
+                    val tokens = buildList {
+                        o.optJSONArray("matchTokens")?.let { a ->
+                            for (j in 0 until a.length()) {
+                                val t = a.optString(j, "").trim()
+                                if (t.isNotBlank()) add(t)
+                            }
+                        }
+                    }
+                    add(
+                        LearnedMerchantRule(
+                            id = o.optString("id", "rule_$i"),
+                            merchantKey = key,
+                            matchTokens = tokens,
+                            displayName = o.optString("displayName", MerchantFingerprinter.displayLabel(key)),
+                            sampleTitle = o.optString("sampleTitle", key),
+                            learnedCategory = o.optString("learnedCategory", ""),
+                            autoExclude = o.optBoolean("autoExclude", false),
+                            explicitExcludeOverride = o.optBoolean("explicitExcludeOverride", false),
+                            isEnabled = o.optBoolean("isEnabled", true),
+                            isUserCreated = o.optBoolean("isUserCreated", false),
+                            hitCount = o.optInt("hitCount", 0),
+                            updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.sortedByDescending { it.updatedAtMillis }
+    }.getOrDefault(emptyList())
+
+    private fun saveAutoLearningSettings(context: Context, settings: AutoLearningSettings) {
+        val obj = JSONObject().apply {
+            put("autoCategorizeEnabled", settings.autoCategorizeEnabled)
+            put("autoExcludeMerchantsEnabled", settings.autoExcludeMerchantsEnabled)
+            put("autoExcludeSelfTransfersEnabled", settings.autoExcludeSelfTransfersEnabled)
+            put("autoExcludeCardBillsEnabled", settings.autoExcludeCardBillsEnabled)
+            put("autoExcludeWalletTopUpsEnabled", settings.autoExcludeWalletTopUpsEnabled)
+            put("refundSuggestionsEnabled", settings.refundSuggestionsEnabled)
+            put("customExcludeKeywords", JSONArray(settings.customExcludeKeywords))
+            put("dismissedRefundTransactionIds", JSONArray(settings.dismissedRefundTransactionIds.toList()))
+        }
+        prefs(context).edit().putString(KEY_AUTO_LEARNING_SETTINGS, obj.toString()).apply()
+    }
+
+    private fun decodeAutoLearningSettings(raw: String?): AutoLearningSettings = runCatching {
+        if (raw.isNullOrBlank()) return AutoLearningSettings()
+        val o = JSONObject(raw)
+        val keywords = buildList {
+            o.optJSONArray("customExcludeKeywords")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val kw = a.optString(i, "").trim()
+                    if (kw.isNotBlank()) add(kw)
+                }
+            }
+        }
+        val dismissed = buildSet {
+            o.optJSONArray("dismissedRefundTransactionIds")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val id = a.optString(i, "").trim()
+                    if (id.isNotBlank()) add(id)
+                }
+            }
+        }
+        AutoLearningSettings(
+            autoCategorizeEnabled = o.optBoolean("autoCategorizeEnabled", true),
+            autoExcludeMerchantsEnabled = o.optBoolean("autoExcludeMerchantsEnabled", true),
+            autoExcludeSelfTransfersEnabled = o.optBoolean("autoExcludeSelfTransfersEnabled", true),
+            autoExcludeCardBillsEnabled = o.optBoolean("autoExcludeCardBillsEnabled", true),
+            autoExcludeWalletTopUpsEnabled = o.optBoolean("autoExcludeWalletTopUpsEnabled", true),
+            refundSuggestionsEnabled = o.optBoolean("refundSuggestionsEnabled", true),
+            customExcludeKeywords = keywords,
+            dismissedRefundTransactionIds = dismissed
+        )
+    }.getOrDefault(AutoLearningSettings())
 
     fun addOrUpdateBillReminder(context: Context, reminder: BillReminder) {
         ensureInitialized(context)
@@ -1087,6 +1401,8 @@ object LocalAccountDataStore {
     private val accountsFlow = MutableStateFlow<List<FinancialAccount>>(emptyList())
     private val smsRawMapFlow = MutableStateFlow<Map<String, SmsRawRecord>>(emptyMap())
     val smsRawMessages: StateFlow<Map<String, SmsRawRecord>> = smsRawMapFlow.asStateFlow()
+
+    fun getAllCachedAccounts(): List<FinancialAccount> = accountsFlow.value
 
     private val storeLock = Any()
     private val accountTimestampMap = mutableMapOf<String, Long>()
@@ -2173,6 +2489,7 @@ object LocalAccountDataStore {
                 visibility = if (effectiveShared) "SHARED" else "PERSONAL",
                 smsSignature = candidate.id.take(200),
                 referenceNumber = parsed.reference.orEmpty().take(100),
+                isExcludedFromExpense = candidate.suggestedExcluded,
                 transactionDateMillis = parsed.timestamp.coerceAtLeast(1L),
                 memberUids = memberUids,
                 createdAt = Timestamp.now(),
@@ -2426,6 +2743,88 @@ object LocalAccountDataStore {
         expensesFlow.value = updatedList
         saveExpenses(updatedList)
         return mergedPrimary
+    }
+
+    /**
+     * Links [refundTx] (a cashback or refund credit) to [originalExpense] so the original spend's
+     * net amount is reduced by the refund amount and the refund credit is excluded from regular income.
+     */
+    fun linkRefundToExpense(
+        refundTx: ExpenseTransaction,
+        originalExpense: ExpenseTransaction
+    ): Pair<ExpenseTransaction, ExpenseTransaction> = synchronized(storeLock) {
+        require(refundTx.id != originalExpense.id) { "Cannot link a transaction to itself." }
+        val currentExpenses = expensesFlow.value
+        val latestOriginal = currentExpenses.firstOrNull { it.id == originalExpense.id } ?: originalExpense
+        val latestRefund = currentExpenses.firstOrNull { it.id == refundTx.id } ?: refundTx
+
+        val newRefundedAmount = (latestOriginal.refundedAmount + latestRefund.amount)
+            .coerceIn(0.0, latestOriginal.amount)
+        val newLinkedIds = (latestOriginal.linkedRefundIds + latestRefund.id).distinct().take(20)
+        val updatedOriginal = latestOriginal.copy(
+            refundedAmount = newRefundedAmount,
+            linkedRefundIds = newLinkedIds,
+            updatedAt = Timestamp.now()
+        )
+        val updatedRefund = latestRefund.copy(
+            refundOfTransactionId = latestOriginal.id,
+            isExcludedFromExpense = true,
+            updatedAt = Timestamp.now()
+        )
+        val updatedList = currentExpenses.map { tx ->
+            when (tx.id) {
+                updatedOriginal.id -> updatedOriginal
+                updatedRefund.id -> updatedRefund
+                else -> tx
+            }
+        }
+        expensesFlow.value = updatedList
+        saveExpenses(updatedList)
+        updatedOriginal to updatedRefund
+    }
+
+    /**
+     * Unlinks a previously linked refund/cashback credit from its original expense, restoring the
+     * original spend's full amount and re-including the credit in income totals.
+     */
+    fun unlinkRefundFromExpense(
+        refundTx: ExpenseTransaction,
+        originalExpense: ExpenseTransaction?
+    ): Pair<ExpenseTransaction?, ExpenseTransaction> = synchronized(storeLock) {
+        val currentExpenses = expensesFlow.value
+        val latestRefund = currentExpenses.firstOrNull { it.id == refundTx.id } ?: refundTx
+        val targetOriginalId = originalExpense?.id?.takeIf { it.isNotBlank() } ?: latestRefund.refundOfTransactionId
+        val latestOriginal = currentExpenses.firstOrNull { it.id == targetOriginalId } ?: originalExpense
+
+        val updatedOriginal = latestOriginal?.let { orig ->
+            val remainingLinked = orig.linkedRefundIds.filterNot { it == latestRefund.id }
+            val reducedRefunded = if (remainingLinked.isEmpty()) {
+                0.0
+            } else {
+                (orig.refundedAmount - latestRefund.amount).coerceAtLeast(0.0)
+            }
+            orig.copy(
+                refundedAmount = reducedRefunded,
+                linkedRefundIds = remainingLinked,
+                updatedAt = Timestamp.now()
+            )
+        }
+        val updatedRefund = latestRefund.copy(
+            refundOfTransactionId = "",
+            isExcludedFromExpense = false,
+            updatedAt = Timestamp.now()
+        )
+
+        val updatedList = currentExpenses.map { tx ->
+            when {
+                updatedOriginal != null && tx.id == updatedOriginal.id -> updatedOriginal
+                tx.id == updatedRefund.id -> updatedRefund
+                else -> tx
+            }
+        }
+        expensesFlow.value = updatedList
+        saveExpenses(updatedList)
+        updatedOriginal to updatedRefund
     }
 
     fun saveCategoryBudget(
@@ -2978,6 +3377,9 @@ object LocalAccountDataStore {
                     put("linkedSmsSignatures", JSONArray(tx.linkedSmsSignatures))
                     put("referenceNumber", tx.referenceNumber)
                     put("isExcludedFromExpense", tx.isExcludedFromExpense)
+                    put("refundedAmount", tx.refundedAmount)
+                    put("linkedRefundIds", JSONArray(tx.linkedRefundIds))
+                    put("refundOfTransactionId", tx.refundOfTransactionId)
                     put("transactionDateMillis", tx.transactionDateMillis)
                     put("memberUids", JSONArray(tx.memberUids))
                 }
@@ -3005,6 +3407,13 @@ object LocalAccountDataStore {
                 o.optJSONArray("memberUids")?.let { a ->
                     for (j in 0 until a.length()) memberUids.add(a.optString(j))
                 }
+                val linkedRefundIds = mutableListOf<String>()
+                o.optJSONArray("linkedRefundIds")?.let { a ->
+                    for (j in 0 until a.length()) {
+                        val rid = a.optString(j, "").trim()
+                        if (rid.isNotBlank()) linkedRefundIds.add(rid)
+                    }
+                }
                 val dateMillis = o.optLong("transactionDateMillis", System.currentTimeMillis())
                 list.add(
                     ExpenseTransaction(
@@ -3025,6 +3434,9 @@ object LocalAccountDataStore {
                         linkedSmsSignatures = linkedSmsSignatures,
                         referenceNumber = o.optString("referenceNumber", ""),
                         isExcludedFromExpense = o.optBoolean("isExcludedFromExpense", false),
+                        refundedAmount = o.optDouble("refundedAmount", 0.0).coerceAtLeast(0.0),
+                        linkedRefundIds = linkedRefundIds,
+                        refundOfTransactionId = o.optString("refundOfTransactionId", ""),
                         transactionDateMillis = dateMillis,
                         memberUids = memberUids,
                         createdAt = Timestamp(Date(dateMillis)),
