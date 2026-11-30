@@ -2940,6 +2940,9 @@ fun ExpenseTransactionItemCard(
     hasRefundSuggestion: Boolean = false,
     onLinkRefund: (() -> Unit)? = null,
     onUnlinkRefund: (() -> Unit)? = null,
+    memberOwnerLabel: String? = null,
+    memberAccentColor: Color? = null,
+    onMemberBadgeClick: (() -> Unit)? = null,
     shape: Shape? = null,
     containerColor: Color? = null
 ) {
@@ -3030,6 +3033,15 @@ fun ExpenseTransactionItemCard(
             }
         }
 
+        val resolvedCardContainerColor = if (memberAccentColor != null) {
+            androidx.compose.ui.graphics.lerp(effectiveContainerColor, memberAccentColor, 0.08f)
+        } else {
+            effectiveContainerColor
+        }
+        val resolvedCardBorder = memberAccentColor?.let {
+            BorderStroke(1.dp, it.copy(alpha = 0.28f))
+        }
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3081,10 +3093,23 @@ fun ExpenseTransactionItemCard(
                 }
                 .testTag("expense_card_${expense.id}"),
             shape = effectiveShape,
-            colors = CardDefaults.cardColors(containerColor = effectiveContainerColor),
+            colors = CardDefaults.cardColors(containerColor = resolvedCardContainerColor),
+            border = resolvedCardBorder,
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (memberAccentColor != null) {
+                    // Draw full-height left color indicator stripe for instant family member differentiation
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val stripeW = 4.5.dp.toPx()
+                        drawRect(
+                            color = memberAccentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(stripeW, size.height)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3261,6 +3286,47 @@ fun ExpenseTransactionItemCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (!memberOwnerLabel.isNullOrBlank() && memberAccentColor != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = memberAccentColor.copy(alpha = 0.16f),
+                                border = BorderStroke(0.9.dp, memberAccentColor.copy(alpha = 0.50f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .then(
+                                        if (onMemberBadgeClick != null) {
+                                            Modifier.clickable {
+                                                performHaptic()
+                                                onMemberBadgeClick()
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("tx_member_badge_${expense.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(memberAccentColor)
+                                    )
+                                    Text(
+                                        text = memberOwnerLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = memberAccentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                         if (expense.isExcludedFromExpense) {
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -3494,6 +3560,7 @@ fun ExpenseTransactionItemCard(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -733,10 +733,20 @@ data class MerchantCategoryUpdatePrompt(
     }
 }
 
+data class FamilyMemberFilterOption(
+    val key: String,
+    val displayName: String,
+    val isCurrentUser: Boolean,
+    val spendAmount: Double = 0.0,
+    val transactionCount: Int = 0
+)
+
 data class OneFamilyDashboardUiState(
     val isLoading: Boolean = true,
+    val currentUserId: String = "",
     val userProfile: UserProfile? = null,
     val household: Household? = null,
+    val householdMemberOptions: List<FamilyMemberFilterOption> = emptyList(),
     val pendingEmailInvites: List<Household> = emptyList(),
     val selectedScope: BudgetScope = BudgetScope.HOUSEHOLD_SHARED,
     val selectedPeriod: YearMonthPeriod? = YearMonthPeriod.current(), // null = All Time
@@ -1551,7 +1561,17 @@ class OneFamilyViewModel(
             val matchesMerchant = filter.merchant == "All" ||
                 MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) ==
                 MerchantCategoryUpdatePrompt.normalizeMerchantKey(filter.merchant)
-            val matchesMem = filter.member == "All" || tx.userName.equals(filter.member, ignoreCase = true)
+            val matchesMem = when {
+                filter.member == "All" -> true
+                filter.member.equals(currentUserId, ignoreCase = true) -> {
+                    tx.userId.equals(currentUserId, ignoreCase = true) ||
+                        (tx.userId.isBlank() && tx.userName.equals(currentUserName, ignoreCase = true))
+                }
+                else -> {
+                    tx.userId.equals(filter.member, ignoreCase = true) ||
+                        tx.userName.equals(filter.member, ignoreCase = true)
+                }
+            }
 
             return matchesQuery && matchesType && matchesCat && matchesMode && matchesAcc && matchesTag && matchesMerchant && matchesMem
         }
@@ -1634,10 +1654,60 @@ class OneFamilyViewModel(
             rawSmsLookup = { tx -> LocalAccountDataStore.getSmsMessageForTransaction(tx)?.body.orEmpty() }
         )
 
+        val householdMemberOptions: List<FamilyMemberFilterOption> = if (householdEnabled && core.household != null) {
+            val hh = core.household
+            val memberKeysOrdered = linkedSetOf<String>()
+            if (currentUserId.isNotBlank()) memberKeysOrdered.add(currentUserId)
+            hh.memberUids.filter { it.isNotBlank() }.forEach { memberKeysOrdered.add(it) }
+            allScopedTransactions.forEach { tx ->
+                val key = tx.userId.ifBlank { tx.userName.trim() }
+                if (key.isNotBlank()) memberKeysOrdered.add(key)
+            }
+
+            memberKeysOrdered.map { key ->
+                val isSelf = key.equals(currentUserId, ignoreCase = true)
+                val resolvedName = when {
+                    isSelf -> "You"
+                    else -> hh.memberNames[key]?.takeIf { it.isNotBlank() }
+                        ?: allScopedTransactions.firstOrNull {
+                            it.userId.equals(key, ignoreCase = true) || it.userName.equals(key, ignoreCase = true)
+                        }?.userName?.takeIf { it.isNotBlank() }
+                        ?: hh.memberEmails[key]?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                        ?: "Family Member"
+                }
+                val memberPeriodTxs = periodTransactions.filter { tx ->
+                    if (isSelf) {
+                        tx.userId.equals(currentUserId, ignoreCase = true) ||
+                            (tx.userId.isBlank() && tx.userName.equals(currentUserName, ignoreCase = true))
+                    } else {
+                        tx.userId.equals(key, ignoreCase = true) || tx.userName.equals(key, ignoreCase = true)
+                    }
+                }
+                val memberSpend = memberPeriodTxs
+                    .filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }
+                    .sumOf { it.effectiveExpenseAmount() }
+                FamilyMemberFilterOption(
+                    key = key,
+                    displayName = resolvedName,
+                    isCurrentUser = isSelf,
+                    spendAmount = memberSpend,
+                    transactionCount = memberPeriodTxs.size
+                )
+            }.sortedWith(
+                compareByDescending<FamilyMemberFilterOption> { it.isCurrentUser }
+                    .thenByDescending { it.spendAmount }
+                    .thenBy { it.displayName.lowercase() }
+            )
+        } else {
+            emptyList()
+        }
+
         OneFamilyDashboardUiState(
             isLoading = false,
+            currentUserId = currentUserId,
             userProfile = core.profile,
             household = if (householdEnabled) core.household else null,
+            householdMemberOptions = householdMemberOptions,
             pendingEmailInvites = if (householdEnabled) core.invites else emptyList(),
             selectedScope = effectiveScope,
             selectedPeriod = selectedPeriod,
@@ -1696,6 +1766,9 @@ class OneFamilyViewModel(
 
     fun selectScope(scope: BudgetScope) {
         _selectedScope.value = scope
+        if (scope == BudgetScope.PERSONAL_ONLY) {
+            _memberFilter.value = "All"
+        }
     }
 
     fun selectPeriod(period: YearMonthPeriod?) {
@@ -1834,7 +1907,14 @@ class OneFamilyViewModel(
     }
 
     fun selectMemberFilter(member: String) {
-        _memberFilter.value = member
+        val cleaned = member.trim()
+        _memberFilter.value = if (cleaned.isBlank() || cleaned.equals("All", ignoreCase = true)) {
+            "All"
+        } else if (_memberFilter.value.equals(cleaned, ignoreCase = true)) {
+            "All"
+        } else {
+            cleaned
+        }
     }
 
     fun selectSortOrder(sortOrder: String) {

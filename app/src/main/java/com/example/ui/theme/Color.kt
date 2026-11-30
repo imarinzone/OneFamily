@@ -120,3 +120,31 @@ fun categoryAccentColorArgb(category: String): Int {
 fun categoryAccentColor(category: String): Color {
     return Color(categoryAccentColorArgb(category))
 }
+
+// Distinct Family Member Accent Palette: "You" always uses PersonalBadgeTeal; family members get contrasting colors.
+val FamilyMemberAccentPalette: List<Color> = listOf(
+    HouseholdBadgeIndigo, // Vivid Indigo / Violet
+    Color(0xFFE11D48),    // Rose Crimson
+    Color(0xFFD97706),    // Warm Amber Gold
+    Color(0xFF2563EB),    // Royal Blue
+    Color(0xFFC026D3),    // Orchid Magenta
+    Color(0xFFEA580C)     // Terracotta Orange
+)
+
+fun familyMemberAccentColor(
+    memberKey: String,
+    isCurrentUser: Boolean,
+    orderedOtherMemberKeys: List<String> = emptyList()
+): Color {
+    if (isCurrentUser) return PersonalBadgeTeal
+    val cleaned = memberKey.trim()
+    if (cleaned.isEmpty()) return HouseholdBadgeIndigo
+    val explicitIndex = orderedOtherMemberKeys.indexOfFirst { it.equals(cleaned, ignoreCase = true) }
+    val paletteIndex = if (explicitIndex >= 0) {
+        explicitIndex % FamilyMemberAccentPalette.size
+    } else {
+        kotlin.math.abs(cleaned.lowercase().hashCode()) % FamilyMemberAccentPalette.size
+    }
+    return FamilyMemberAccentPalette[paletteIndex]
+}
+

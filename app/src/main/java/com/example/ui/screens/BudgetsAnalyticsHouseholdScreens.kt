@@ -189,10 +189,12 @@ import com.example.ui.theme.HouseholdBadgeIndigo
 import com.example.ui.theme.LocalAppDimens
 import com.example.ui.theme.ReceiptMonoFontFamily
 import com.example.ui.theme.categoryAccentColor
+import com.example.ui.theme.familyMemberAccentColor
 import com.example.ui.theme.groupedCardShape
 import com.example.ui.theme.rememberAppHapticPerformer
 import com.example.ui.viewmodel.CategorySpendProgress
 import com.example.ui.viewmodel.DateRangePreset
+import com.example.ui.viewmodel.FamilyMemberFilterOption
 import com.example.ui.viewmodel.MonthlySpendBar
 import com.example.ui.viewmodel.OneFamilyDashboardUiState
 import com.example.ui.viewmodel.SmsSyncPeriodOption
@@ -364,6 +366,7 @@ private fun computeFilteredMonthlyBarsForDisplay(
                 val matchesMerchant = uiState.selectedMerchantFilter == "All" ||
                     com.example.ui.viewmodel.MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) == cleanMerchantKey
                 val matchesMem = uiState.selectedMemberFilter == "All" ||
+                    tx.userId.equals(uiState.selectedMemberFilter, ignoreCase = true) ||
                     tx.userName.equals(uiState.selectedMemberFilter, ignoreCase = true)
                 matchesQuery && matchesType && matchesCat && matchesMode && matchesAcc && matchesTag && matchesMerchant && matchesMem
             }
@@ -404,16 +407,20 @@ private fun ActiveDrilldownFilterPillsRow(
     selectedCategory: String,
     selectedTag: String,
     selectedMerchant: String,
+    selectedMemberLabel: String? = null,
+    selectedMemberColor: Color? = null,
     customEmojis: Map<String, String>,
     onClearCategory: () -> Unit,
     onClearTag: () -> Unit,
     onClearMerchant: () -> Unit,
+    onClearMember: () -> Unit = {},
     categoryPillTag: String = "active_category_filter_pill",
     tagPillTag: String = "active_tag_filter_pill",
-    merchantPillTag: String = "active_merchant_filter_pill"
+    merchantPillTag: String = "active_merchant_filter_pill",
+    memberPillTag: String = "active_member_filter_pill"
 ) {
     val performHaptic = rememberAppHapticPerformer()
-    if (selectedCategory == "All" && selectedTag == "All" && selectedMerchant == "All") return
+    if (selectedCategory == "All" && selectedTag == "All" && selectedMerchant == "All" && selectedMemberLabel.isNullOrBlank()) return
 
     Row(
         modifier = Modifier
@@ -422,6 +429,48 @@ private fun ActiveDrilldownFilterPillsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (!selectedMemberLabel.isNullOrBlank()) {
+            val memAccent = selectedMemberColor ?: HouseholdBadgeIndigo
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = memAccent.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable {
+                        performHaptic()
+                        onClearMember()
+                    }
+                    .testTag(memberPillTag)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(memAccent)
+                    )
+                    Text(
+                        text = selectedMemberLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = memAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear Member Filter",
+                        tint = memAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
         if (selectedCategory != "All") {
             val catAccent = categoryAccentColor(selectedCategory)
             Surface(
@@ -609,6 +658,147 @@ private fun InlineCategoryBudgetDialog(
  *   Overall Monthly Budget, Account/Credit Card Spend Limits (with billing cycle), and Category Budgets.
  */
 @Composable
+private fun FamilyMemberFilterStrip(
+    members: List<FamilyMemberFilterOption>,
+    selectedMemberKey: String,
+    currencySymbol: String,
+    onSelectMember: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String = "family_member_filter"
+) {
+    if (members.isEmpty()) return
+    val performHaptic = rememberAppHapticPerformer()
+    val orderedOtherKeys = remember(members) {
+        members.filter { !it.isCurrentUser }.map { it.key }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("${testTagPrefix}_strip"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val isAllSelected = selectedMemberKey == "All"
+        FilterChip(
+            selected = isAllSelected,
+            onClick = {
+                performHaptic()
+                onSelectMember("All")
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Groups,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            label = {
+                Text(
+                    text = "Everyone",
+                    fontWeight = if (isAllSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            },
+            shape = CircleShape,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("${testTagPrefix}_all")
+        )
+
+        members.forEach { member ->
+            val isSelected = selectedMemberKey.equals(member.key, ignoreCase = true) ||
+                selectedMemberKey.equals(member.displayName, ignoreCase = true)
+            val accent = familyMemberAccentColor(
+                memberKey = member.key,
+                isCurrentUser = member.isCurrentUser,
+                orderedOtherMemberKeys = orderedOtherKeys
+            )
+            val safeKey = member.displayName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+            val labelText = if (member.spendAmount > 0.0) {
+                "${member.displayName} · ${formatCurrency(member.spendAmount, currencySymbol)}"
+            } else {
+                member.displayName
+            }
+            FilterChip(
+                selected = isSelected,
+                onClick = {
+                    performHaptic()
+                    onSelectMember(member.key)
+                },
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) MaterialTheme.colorScheme.onPrimary else accent)
+                            .border(
+                                width = if (isSelected) 1.5.dp else 0.dp,
+                                color = if (isSelected) accent else Color.Transparent,
+                                shape = CircleShape
+                            )
+                    )
+                },
+                label = {
+                    Text(
+                        text = labelText,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = accent,
+                    selectedLabelColor = Color.White,
+                    selectedLeadingIconColor = Color.White,
+                    containerColor = accent.copy(alpha = 0.12f),
+                    labelColor = MaterialTheme.colorScheme.onSurface
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = accent.copy(alpha = 0.40f),
+                    selectedBorderColor = accent,
+                    borderWidth = 1.dp
+                ),
+                shape = CircleShape,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("${testTagPrefix}_$safeKey")
+            )
+        }
+    }
+}
+
+private fun resolveTransactionMemberVisuals(
+    tx: ExpenseTransaction,
+    uiState: OneFamilyDashboardUiState,
+    orderedOtherMemberKeys: List<String>
+): Pair<String, Color>? {
+    val isFamilyScope = uiState.householdFeatureEnabled &&
+        uiState.household != null &&
+        uiState.selectedScope == BudgetScope.HOUSEHOLD_SHARED
+    if (!isFamilyScope) return null
+
+    val isSelf = (uiState.currentUserId.isNotBlank() && tx.userId.equals(uiState.currentUserId, ignoreCase = true)) ||
+        (tx.userId.isBlank() && tx.userName.equals(uiState.userProfile?.displayName ?: "", ignoreCase = true))
+    val memberKey = tx.userId.ifBlank { tx.userName.trim() }
+    val displayName = when {
+        isSelf -> "You"
+        else -> uiState.household?.memberNames?.get(tx.userId)?.takeIf { it.isNotBlank() }
+            ?: tx.userName.takeIf { it.isNotBlank() }
+            ?: uiState.household?.memberEmails?.get(tx.userId)?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: "Family Member"
+    }
+    val accent = familyMemberAccentColor(
+        memberKey = memberKey,
+        isCurrentUser = isSelf,
+        orderedOtherMemberKeys = orderedOtherMemberKeys
+    )
+    return displayName to accent
+}
+
+@Composable
 fun HomeTabScreen(
     uiState: OneFamilyDashboardUiState,
     onScopeSelected: (BudgetScope) -> Unit,
@@ -626,7 +816,7 @@ fun HomeTabScreen(
     @Suppress("UNUSED_PARAMETER") onSelectAccount: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onSelectTag: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onSelectMerchant: (String) -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onSelectMember: (String) -> Unit = {},
+    onSelectMember: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onSelectSortOrder: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onClearFilters: () -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onScanSmsClick: () -> Unit = {},
@@ -709,6 +899,28 @@ fun HomeTabScreen(
                         hasHousehold = uiState.household != null,
                         householdName = uiState.household?.name,
                         onScopeSelected = onScopeSelected
+                    )
+                }
+            }
+            if (uiState.selectedScope == BudgetScope.HOUSEHOLD_SHARED &&
+                uiState.household != null &&
+                uiState.householdMemberOptions.isNotEmpty()
+            ) {
+                item(key = "home_family_member_strip") {
+                    FamilyMemberFilterStrip(
+                        members = uiState.householdMemberOptions,
+                        selectedMemberKey = uiState.selectedMemberFilter,
+                        currencySymbol = currency,
+                        onSelectMember = { memberKey ->
+                            onSelectMember(memberKey)
+                            if (memberKey != "All") {
+                                onOpenAllTransactionsPage()
+                            }
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = dimens.horizontalPadding)
+                            .padding(bottom = 8.dp),
+                        testTagPrefix = "home_family_member_filter"
                     )
                 }
             }
@@ -1692,6 +1904,7 @@ fun AllTransactionsScreen(
     onSelectAccount: (String) -> Unit = {},
     onSelectTag: (String) -> Unit = {},
     onSelectMerchant: (String) -> Unit = {},
+    onSelectMember: (String) -> Unit = {},
     onSelectSortOrder: (String) -> Unit = {},
     onClearFilters: () -> Unit = {},
     onExportCsvClick: () -> Unit = {},
@@ -1714,6 +1927,29 @@ fun AllTransactionsScreen(
     val dimens = LocalAppDimens.current
     val currency = uiState.activeCurrencySymbol
     val performHaptic = rememberAppHapticPerformer()
+
+    val isFamilyBudgetScope = uiState.householdFeatureEnabled &&
+        uiState.household != null &&
+        uiState.selectedScope == BudgetScope.HOUSEHOLD_SHARED
+    val orderedOtherMemberKeys = remember(uiState.householdMemberOptions) {
+        uiState.householdMemberOptions.filter { !it.isCurrentUser }.map { it.key }
+    }
+    val selectedMemberOption = remember(uiState.selectedMemberFilter, uiState.householdMemberOptions) {
+        if (uiState.selectedMemberFilter == "All") null
+        else uiState.householdMemberOptions.firstOrNull {
+            it.key.equals(uiState.selectedMemberFilter, ignoreCase = true) ||
+                it.displayName.equals(uiState.selectedMemberFilter, ignoreCase = true)
+        }
+    }
+    val selectedMemberAccentColor = remember(selectedMemberOption, orderedOtherMemberKeys) {
+        selectedMemberOption?.let { opt ->
+            familyMemberAccentColor(
+                memberKey = opt.key,
+                isCurrentUser = opt.isCurrentUser,
+                orderedOtherMemberKeys = orderedOtherMemberKeys
+            )
+        }
+    }
 
     val txTitleById = remember(uiState.allScopedExpenses) {
         uiState.allScopedExpenses.associate { it.id to it.title }
@@ -1895,7 +2131,7 @@ fun AllTransactionsScreen(
             }
         }
 
-        // 1. Optional Household Scope Switcher
+        // 1. Optional Household Scope Switcher + Direct Family Member Filter Bar
         if (uiState.householdFeatureEnabled) {
             item {
                 Box(modifier = Modifier.padding(bottom = 6.dp)) {
@@ -1907,12 +2143,27 @@ fun AllTransactionsScreen(
                     )
                 }
             }
+            if (isFamilyBudgetScope && uiState.householdMemberOptions.isNotEmpty()) {
+                item(key = "all_tx_family_member_filter_strip") {
+                    FamilyMemberFilterStrip(
+                        members = uiState.householdMemberOptions,
+                        selectedMemberKey = uiState.selectedMemberFilter,
+                        currencySymbol = currency,
+                        onSelectMember = onSelectMember,
+                        modifier = Modifier
+                            .padding(horizontal = dimens.horizontalPadding)
+                            .padding(bottom = 6.dp),
+                        testTagPrefix = "all_tx_member_filter"
+                    )
+                }
+            }
         }
 
         // 2. Active Drilldown Pills + Collapsible Search & Filter Drawer (kept compact until toggled)
         if (uiState.selectedCategoryFilter != "All" ||
             uiState.selectedTagFilter != "All" ||
             uiState.selectedMerchantFilter != "All" ||
+            uiState.selectedMemberFilter != "All" ||
             filtersExpanded ||
             uiState.searchQuery.isNotBlank()
         ) {
@@ -1928,13 +2179,18 @@ fun AllTransactionsScreen(
                         selectedCategory = uiState.selectedCategoryFilter,
                         selectedTag = uiState.selectedTagFilter,
                         selectedMerchant = uiState.selectedMerchantFilter,
+                        selectedMemberLabel = selectedMemberOption?.displayName
+                            ?: uiState.selectedMemberFilter.takeIf { it != "All" },
+                        selectedMemberColor = selectedMemberAccentColor,
                         customEmojis = customEmojis,
                         onClearCategory = { onSelectCategory("All") },
                         onClearTag = { onSelectTag("All") },
                         onClearMerchant = { onSelectMerchant("All") },
+                        onClearMember = { onSelectMember("All") },
                         categoryPillTag = "all_tx_active_category_pill",
                         tagPillTag = "all_tx_active_tag_pill",
-                        merchantPillTag = "all_tx_active_merchant_pill"
+                        merchantPillTag = "all_tx_active_merchant_pill",
+                        memberPillTag = "all_tx_active_member_pill"
                     )
 
                     AnimatedVisibility(visible = filtersExpanded || uiState.searchQuery.isNotBlank()) {
@@ -2238,6 +2494,8 @@ fun AllTransactionsScreen(
                             items = uiState.filteredExpenses,
                             key = { _, tx -> "cat_subtab_${tx.visibility}_${tx.id}" }
                         ) { idx, expense ->
+                            val memberVisuals = resolveTransactionMemberVisuals(expense, uiState, orderedOtherMemberKeys)
+                            val memberFilterKey = expense.userId.ifBlank { expense.userName.trim() }
                             Box(
                                 modifier = Modifier.padding(
                                     horizontal = dimens.horizontalPadding,
@@ -2261,6 +2519,13 @@ fun AllTransactionsScreen(
                                     onLinkRefund = { onLinkRefundTransaction(expense) },
                                     onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                         { onUnlinkRefundTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
+                                    memberOwnerLabel = memberVisuals?.first,
+                                    memberAccentColor = memberVisuals?.second,
+                                    onMemberBadgeClick = if (memberVisuals != null && memberFilterKey.isNotBlank()) {
+                                        { onSelectMember(memberFilterKey) }
                                     } else {
                                         null
                                     },
@@ -2340,6 +2605,8 @@ fun AllTransactionsScreen(
                             items = uiState.filteredExpenses,
                             key = { _, tx -> "merchant_subtab_${tx.visibility}_${tx.id}" }
                         ) { idx, expense ->
+                            val memberVisuals = resolveTransactionMemberVisuals(expense, uiState, orderedOtherMemberKeys)
+                            val memberFilterKey = expense.userId.ifBlank { expense.userName.trim() }
                             Box(
                                 modifier = Modifier.padding(
                                     horizontal = dimens.horizontalPadding,
@@ -2363,6 +2630,13 @@ fun AllTransactionsScreen(
                                     onLinkRefund = { onLinkRefundTransaction(expense) },
                                     onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                         { onUnlinkRefundTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
+                                    memberOwnerLabel = memberVisuals?.first,
+                                    memberAccentColor = memberVisuals?.second,
+                                    onMemberBadgeClick = if (memberVisuals != null && memberFilterKey.isNotBlank()) {
+                                        { onSelectMember(memberFilterKey) }
                                     } else {
                                         null
                                     },
@@ -2540,6 +2814,8 @@ fun AllTransactionsScreen(
                         items = uiState.filteredExpenses,
                         key = { _, tx -> "all_page_${tx.visibility}_${tx.id}" }
                     ) { idx, expense ->
+                        val memberVisuals = resolveTransactionMemberVisuals(expense, uiState, orderedOtherMemberKeys)
+                        val memberFilterKey = expense.userId.ifBlank { expense.userName.trim() }
                         Box(
                             modifier = Modifier.padding(
                                 horizontal = dimens.horizontalPadding,
@@ -2563,6 +2839,13 @@ fun AllTransactionsScreen(
                                 onLinkRefund = { onLinkRefundTransaction(expense) },
                                 onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                     { onUnlinkRefundTransaction(expense) }
+                                } else {
+                                    null
+                                },
+                                memberOwnerLabel = memberVisuals?.first,
+                                memberAccentColor = memberVisuals?.second,
+                                onMemberBadgeClick = if (memberVisuals != null && memberFilterKey.isNotBlank()) {
+                                    { onSelectMember(memberFilterKey) }
                                 } else {
                                     null
                                 },
