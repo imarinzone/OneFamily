@@ -359,6 +359,250 @@ private fun blendColors(from: Color, to: Color, ratio: Float): Color {
     )
 }
 
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val l1 = fg.luminance()
+    val l2 = bg.luminance()
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun pickBestOnColor(background: Color, darkCandidate: Color, lightCandidate: Color): Color {
+    return if (contrastRatio(darkCandidate, background) >= contrastRatio(lightCandidate, background)) {
+        darkCandidate
+    } else {
+        lightCandidate
+    }
+}
+
+/**
+ * Generates an expressive tonal color at [tone] (0 = black, 50 = pure chromatic hue, 100 = white)
+ * for a given [hue] (0..360) and [chroma] (0..1).
+ */
+private fun m3ToneColor(hue: Float, chroma: Float, tone: Float): Color {
+    val normHue = ((hue % 360f) + 360f) % 360f
+    val clampedChroma = chroma.coerceIn(0f, 1f)
+    val t = tone.coerceIn(0f, 100f)
+    // Pure mid-tone anchor at tone = 50
+    val anchor = Color.hsv(
+        hue = normHue,
+        saturation = clampedChroma,
+        value = (0.78f + 0.22f * clampedChroma).coerceIn(0.65f, 1f)
+    )
+    return when {
+        t >= 50f -> {
+            val whiteRatio = ((t - 50f) / 50f).coerceIn(0f, 1f)
+            // Keep slightly richer tint at high tones for Expressive M3 surface warmth/coolness
+            val curved = whiteRatio * whiteRatio * 0.28f + whiteRatio * 0.72f
+            blendColors(anchor, Color.White, curved)
+        }
+        else -> {
+            val blackRatio = ((50f - t) / 50f).coerceIn(0f, 1f)
+            val curved = blackRatio * 0.88f + (blackRatio * blackRatio) * 0.12f
+            blendColors(anchor, Color.Black, curved)
+        }
+    }
+}
+
+/**
+ * Generates a full Expressive Material Design 3 [ColorScheme] from any [seedColor].
+ * Dynamically derives primary, secondary (+18° analogous), tertiary (+62° expressive triad),
+ * 5-tier hue-tinted surface containers, outlines, and inverse tokens with WCAG-checked on* text.
+ */
+fun buildExpressiveM3ColorScheme(
+    seedColor: Color,
+    darkTheme: Boolean,
+    amoledDark: Boolean = false
+): ColorScheme {
+    val hsv = FloatArray(3)
+    val argb = android.graphics.Color.argb(
+        255,
+        (seedColor.red * 255f).toInt().coerceIn(0, 255),
+        (seedColor.green * 255f).toInt().coerceIn(0, 255),
+        (seedColor.blue * 255f).toInt().coerceIn(0, 255)
+    )
+    android.graphics.Color.colorToHSV(argb, hsv)
+
+    val baseHue = hsv[0]
+    val rawSat = hsv[1]
+    val rawVal = hsv[2]
+    val isNeutralSeed = rawSat < 0.08f
+    val primaryChroma = if (isNeutralSeed) 0.08f else rawSat.coerceIn(0.45f, 0.96f)
+    val secondaryHue = (baseHue + 18f) % 360f
+    val secondaryChroma = if (isNeutralSeed) 0.06f else (primaryChroma * 0.56f).coerceIn(0.24f, 0.58f)
+    val tertiaryHue = (baseHue + 62f) % 360f
+    val tertiaryChroma = if (isNeutralSeed) 0.12f else (primaryChroma * 0.76f).coerceIn(0.36f, 0.78f)
+    val surfaceChroma = if (isNeutralSeed) 0.05f else (primaryChroma * 0.40f).coerceIn(0.18f, 0.38f)
+
+    if (darkTheme) {
+        val primary = if (isNeutralSeed) {
+            m3ToneColor(baseHue, 0.08f, 82f)
+        } else {
+            val darkValBoost = rawVal.coerceIn(0.78f, 1f)
+            val candidate = Color.hsv(baseHue, (rawSat * 0.74f).coerceIn(0.42f, 0.82f), darkValBoost)
+            if (candidate.luminance() < 0.24f) {
+                blendColors(candidate, Color.White, 0.36f)
+            } else {
+                candidate
+            }
+        }
+        val onPrimary = pickBestOnColor(primary, m3ToneColor(baseHue, primaryChroma, 10f), Color.White)
+        val primaryContainer = m3ToneColor(baseHue, (primaryChroma * 0.84f).coerceIn(0.12f, 0.85f), 25f)
+        val onPrimaryContainer = pickBestOnColor(primaryContainer, Color.Black, m3ToneColor(baseHue, primaryChroma, 93f))
+
+        val secondary = m3ToneColor(secondaryHue, secondaryChroma, 76f)
+        val onSecondary = pickBestOnColor(secondary, m3ToneColor(secondaryHue, secondaryChroma, 12f), Color.White)
+        val secondaryContainer = m3ToneColor(secondaryHue, (secondaryChroma * 0.95f).coerceIn(0.10f, 0.62f), 24f)
+        val onSecondaryContainer = pickBestOnColor(secondaryContainer, Color.Black, m3ToneColor(secondaryHue, secondaryChroma, 92f))
+
+        val tertiary = m3ToneColor(tertiaryHue, tertiaryChroma, 77f)
+        val onTertiary = pickBestOnColor(tertiary, m3ToneColor(tertiaryHue, tertiaryChroma, 12f), Color.White)
+        val tertiaryContainer = m3ToneColor(tertiaryHue, (tertiaryChroma * 0.82f).coerceIn(0.12f, 0.68f), 25f)
+        val onTertiaryContainer = pickBestOnColor(tertiaryContainer, Color.Black, m3ToneColor(tertiaryHue, tertiaryChroma, 93f))
+
+        val onSurface = m3ToneColor(baseHue, (surfaceChroma * 0.45f).coerceAtMost(0.18f), 93f)
+        val onSurfaceVariant = m3ToneColor(baseHue, (surfaceChroma * 0.72f).coerceAtMost(0.28f), 76f)
+        val outline = m3ToneColor(baseHue, (surfaceChroma * 0.80f).coerceAtMost(0.32f), 55f)
+        val outlineVariant = m3ToneColor(baseHue, (surfaceChroma * 0.92f).coerceAtMost(0.36f), 26f)
+        val inverseSurface = m3ToneColor(baseHue, (surfaceChroma * 0.50f).coerceAtMost(0.20f), 92f)
+        val inverseOnSurface = m3ToneColor(baseHue, (surfaceChroma * 0.55f).coerceAtMost(0.22f), 14f)
+        val inversePrimary = m3ToneColor(baseHue, primaryChroma, 38f)
+
+        return if (amoledDark) {
+            darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = onPrimaryContainer,
+                secondary = secondary,
+                onSecondary = onSecondary,
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = onSecondaryContainer,
+                tertiary = tertiary,
+                onTertiary = onTertiary,
+                tertiaryContainer = tertiaryContainer,
+                onTertiaryContainer = onTertiaryContainer,
+                background = Color(0xFF000000),
+                onBackground = onSurface,
+                surface = m3ToneColor(baseHue, surfaceChroma, 3.2f),
+                onSurface = onSurface,
+                surfaceVariant = m3ToneColor(baseHue, surfaceChroma * 1.1f, 15.5f),
+                onSurfaceVariant = onSurfaceVariant,
+                surfaceTint = Color.Transparent,
+                surfaceDim = Color(0xFF000000),
+                surfaceBright = m3ToneColor(baseHue, surfaceChroma * 1.05f, 18.5f),
+                surfaceContainerLowest = Color(0xFF000000),
+                surfaceContainerLow = m3ToneColor(baseHue, surfaceChroma * 1.05f, 6.8f),
+                surfaceContainer = m3ToneColor(baseHue, surfaceChroma * 1.10f, 10.0f),
+                surfaceContainerHigh = m3ToneColor(baseHue, surfaceChroma * 1.15f, 13.5f),
+                surfaceContainerHighest = m3ToneColor(baseHue, surfaceChroma * 1.20f, 17.2f),
+                outline = outline,
+                outlineVariant = m3ToneColor(baseHue, surfaceChroma, 20f),
+                inverseSurface = inverseSurface,
+                inverseOnSurface = inverseOnSurface,
+                inversePrimary = inversePrimary
+            )
+        } else {
+            darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = onPrimaryContainer,
+                secondary = secondary,
+                onSecondary = onSecondary,
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = onSecondaryContainer,
+                tertiary = tertiary,
+                onTertiary = onTertiary,
+                tertiaryContainer = tertiaryContainer,
+                onTertiaryContainer = onTertiaryContainer,
+                background = m3ToneColor(baseHue, surfaceChroma * 1.05f, 8.2f),
+                onBackground = onSurface,
+                surface = m3ToneColor(baseHue, surfaceChroma * 1.05f, 8.2f),
+                onSurface = onSurface,
+                surfaceVariant = m3ToneColor(baseHue, surfaceChroma * 1.15f, 21.5f),
+                onSurfaceVariant = onSurfaceVariant,
+                surfaceTint = primary,
+                surfaceDim = m3ToneColor(baseHue, surfaceChroma, 6.5f),
+                surfaceBright = m3ToneColor(baseHue, surfaceChroma * 1.15f, 24.5f),
+                surfaceContainerLowest = m3ToneColor(baseHue, surfaceChroma * 0.95f, 5.2f),
+                surfaceContainerLow = m3ToneColor(baseHue, surfaceChroma * 1.10f, 11.8f),
+                surfaceContainer = m3ToneColor(baseHue, surfaceChroma * 1.15f, 14.8f),
+                surfaceContainerHigh = m3ToneColor(baseHue, surfaceChroma * 1.20f, 18.8f),
+                surfaceContainerHighest = m3ToneColor(baseHue, surfaceChroma * 1.25f, 23.0f),
+                outline = outline,
+                outlineVariant = outlineVariant,
+                inverseSurface = inverseSurface,
+                inverseOnSurface = inverseOnSurface,
+                inversePrimary = inversePrimary
+            )
+        }
+    } else {
+        // Light Mode — Expressive Material 3 palette with unmistakably tinted surface hierarchy
+        val primary = when {
+            isNeutralSeed -> m3ToneColor(baseHue, 0.08f, 32f)
+            seedColor.luminance() > 0.42f -> blendColors(seedColor, Color.Black, 0.30f)
+            seedColor.luminance() < 0.04f -> blendColors(seedColor, Color.White, 0.16f)
+            else -> seedColor.copy(alpha = 1f)
+        }
+        val onPrimary = pickBestOnColor(primary, m3ToneColor(baseHue, primaryChroma, 10f), Color.White)
+        val primaryContainer = m3ToneColor(baseHue, (primaryChroma * 0.78f).coerceIn(0.10f, 0.80f), 87.5f)
+        val onPrimaryContainer = pickBestOnColor(primaryContainer, m3ToneColor(baseHue, primaryChroma, 13f), Color.White)
+
+        val secondary = m3ToneColor(secondaryHue, (secondaryChroma * 1.15f).coerceIn(0.12f, 0.72f), 40f)
+        val onSecondary = pickBestOnColor(secondary, m3ToneColor(secondaryHue, secondaryChroma, 10f), Color.White)
+        val secondaryContainer = m3ToneColor(secondaryHue, (secondaryChroma * 0.90f).coerceIn(0.10f, 0.60f), 86.5f)
+        val onSecondaryContainer = pickBestOnColor(secondaryContainer, m3ToneColor(secondaryHue, secondaryChroma, 14f), Color.White)
+
+        val tertiary = m3ToneColor(tertiaryHue, tertiaryChroma, 40f)
+        val onTertiary = pickBestOnColor(tertiary, m3ToneColor(tertiaryHue, tertiaryChroma, 10f), Color.White)
+        val tertiaryContainer = m3ToneColor(tertiaryHue, (tertiaryChroma * 0.78f).coerceIn(0.12f, 0.65f), 88.5f)
+        val onTertiaryContainer = pickBestOnColor(tertiaryContainer, m3ToneColor(tertiaryHue, tertiaryChroma, 14f), Color.White)
+
+        val onSurface = m3ToneColor(baseHue, (surfaceChroma * 0.65f).coerceAtMost(0.24f), 11f)
+        val onSurfaceVariant = m3ToneColor(baseHue, (surfaceChroma * 0.85f).coerceAtMost(0.32f), 32f)
+        val outline = m3ToneColor(baseHue, (surfaceChroma * 0.90f).coerceAtMost(0.34f), 50f)
+        val outlineVariant = m3ToneColor(baseHue, (surfaceChroma * 1.05f).coerceAtMost(0.40f), 81.5f)
+        val inverseSurface = m3ToneColor(baseHue, (surfaceChroma * 0.70f).coerceAtMost(0.24f), 17f)
+        val inverseOnSurface = m3ToneColor(baseHue, (surfaceChroma * 0.40f).coerceAtMost(0.14f), 95f)
+        val inversePrimary = m3ToneColor(baseHue, primaryChroma, 78f)
+
+        return lightColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = onSecondary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = onTertiary,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            background = m3ToneColor(baseHue, surfaceChroma * 1.05f, 96.4f),
+            onBackground = onSurface,
+            surface = m3ToneColor(baseHue, surfaceChroma * 1.05f, 96.4f),
+            onSurface = onSurface,
+            surfaceVariant = m3ToneColor(baseHue, surfaceChroma * 1.20f, 89.2f),
+            onSurfaceVariant = onSurfaceVariant,
+            surfaceTint = primary,
+            surfaceDim = m3ToneColor(baseHue, surfaceChroma * 1.15f, 88.0f),
+            surfaceBright = m3ToneColor(baseHue, surfaceChroma * 0.85f, 98.4f),
+            surfaceContainerLowest = Color(0xFFFFFFFF),
+            surfaceContainerLow = m3ToneColor(baseHue, surfaceChroma * 1.10f, 94.2f),
+            surfaceContainer = m3ToneColor(baseHue, surfaceChroma * 1.18f, 91.6f),
+            surfaceContainerHigh = m3ToneColor(baseHue, surfaceChroma * 1.25f, 89.0f),
+            surfaceContainerHighest = m3ToneColor(baseHue, surfaceChroma * 1.32f, 86.2f),
+            outline = outline,
+            outlineVariant = outlineVariant,
+            inverseSurface = inverseSurface,
+            inverseOnSurface = inverseOnSurface,
+            inversePrimary = inversePrimary
+        )
+    }
+}
+
 fun resolveAppColorScheme(
     context: android.content.Context,
     darkTheme: Boolean,
@@ -366,7 +610,6 @@ fun resolveAppColorScheme(
     customPrimaryColorArgb: Long,
     amoledDark: Boolean = false
 ): ColorScheme {
-    val baseDark = if (amoledDark) BaseAmoledDarkColorScheme else BaseTonalDarkColorScheme
     if (primaryColorOption == AppPrimaryColorOption.SYSTEM_DYNAMIC &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     ) {
@@ -392,62 +635,72 @@ fun resolveAppColorScheme(
                 dynamicLightColorScheme(context)
             }
         }.getOrElse {
-            if (darkTheme) baseDark else BaseLightColorScheme
-        }
-    }
-
-    if (primaryColorOption == AppPrimaryColorOption.CUSTOM_COLOR) {
-        val baseCustom = Color(customPrimaryColorArgb.toInt()).copy(alpha = 1f)
-        return if (darkTheme) {
-            val darkPrimary = if (baseCustom.luminance() < 0.25f) {
-                blendColors(baseCustom, Color.White, 0.35f)
-            } else {
-                baseCustom
-            }
-            val darkContainer = blendColors(baseCustom, Color.Black, 0.70f)
-            val onDarkContainer = blendColors(baseCustom, Color.White, 0.82f)
-            baseDark.copy(
-                primary = darkPrimary,
-                onPrimary = if (darkPrimary.luminance() > 0.45f) Color.Black else Color.White,
-                primaryContainer = darkContainer,
-                onPrimaryContainer = onDarkContainer,
-                secondaryContainer = blendColors(darkPrimary, baseDark.surfaceContainerHigh, 0.72f),
-                onSecondaryContainer = onDarkContainer
-            )
-        } else {
-            val lightPrimary = if (baseCustom.luminance() > 0.65f) {
-                blendColors(baseCustom, Color.Black, 0.28f)
-            } else {
-                baseCustom
-            }
-            val lightContainer = blendColors(baseCustom, Color.White, 0.82f)
-            val onLightContainer = blendColors(baseCustom, Color.Black, 0.72f)
-            BaseLightColorScheme.copy(
-                primary = lightPrimary,
-                onPrimary = if (lightPrimary.luminance() > 0.55f) Color.Black else Color.White,
-                primaryContainer = lightContainer,
-                onPrimaryContainer = onLightContainer,
-                secondaryContainer = blendColors(lightPrimary, BaseLightColorScheme.surfaceContainerHigh, 0.76f),
-                onSecondaryContainer = onLightContainer
+            buildExpressiveM3ColorScheme(
+                seedColor = AppPrimaryColorOption.KIWI_GREEN.lightPrimary,
+                darkTheme = darkTheme,
+                amoledDark = amoledDark
             )
         }
     }
 
-    return if (darkTheme) {
-        baseDark.copy(
-            primary = primaryColorOption.darkPrimary,
-            onPrimary = if (primaryColorOption.darkPrimary.luminance() > 0.45f) Color.Black else Color.White,
-            primaryContainer = primaryColorOption.darkContainer,
-            onPrimaryContainer = primaryColorOption.onDarkContainer
-        )
-    } else {
-        BaseLightColorScheme.copy(
-            primary = primaryColorOption.lightPrimary,
-            onPrimary = if (primaryColorOption.lightPrimary.luminance() > 0.55f) Color.Black else Color.White,
-            primaryContainer = primaryColorOption.lightContainer,
-            onPrimaryContainer = primaryColorOption.onLightContainer
-        )
+    val seedColor = when (primaryColorOption) {
+        AppPrimaryColorOption.CUSTOM_COLOR -> Color((customPrimaryColorArgb or 0xFF000000L).toInt()).copy(alpha = 1f)
+        AppPrimaryColorOption.SYSTEM_DYNAMIC -> AppPrimaryColorOption.KIWI_GREEN.lightPrimary
+        else -> primaryColorOption.lightPrimary
     }
+
+    return buildExpressiveM3ColorScheme(
+        seedColor = seedColor,
+        darkTheme = darkTheme,
+        amoledDark = amoledDark
+    )
+}
+
+@Composable
+private fun animateThemeColor(target: Color): Color {
+    val animated by androidx.compose.animation.animateColorAsState(
+        targetValue = target,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 240),
+        label = "m3_theme_color"
+    )
+    return animated
+}
+
+@Composable
+private fun rememberAnimatedColorScheme(target: ColorScheme): ColorScheme {
+    return target.copy(
+        primary = animateThemeColor(target.primary),
+        onPrimary = animateThemeColor(target.onPrimary),
+        primaryContainer = animateThemeColor(target.primaryContainer),
+        onPrimaryContainer = animateThemeColor(target.onPrimaryContainer),
+        secondary = animateThemeColor(target.secondary),
+        onSecondary = animateThemeColor(target.onSecondary),
+        secondaryContainer = animateThemeColor(target.secondaryContainer),
+        onSecondaryContainer = animateThemeColor(target.onSecondaryContainer),
+        tertiary = animateThemeColor(target.tertiary),
+        onTertiary = animateThemeColor(target.onTertiary),
+        tertiaryContainer = animateThemeColor(target.tertiaryContainer),
+        onTertiaryContainer = animateThemeColor(target.onTertiaryContainer),
+        background = animateThemeColor(target.background),
+        onBackground = animateThemeColor(target.onBackground),
+        surface = animateThemeColor(target.surface),
+        onSurface = animateThemeColor(target.onSurface),
+        surfaceVariant = animateThemeColor(target.surfaceVariant),
+        onSurfaceVariant = animateThemeColor(target.onSurfaceVariant),
+        surfaceTint = animateThemeColor(target.surfaceTint),
+        surfaceDim = animateThemeColor(target.surfaceDim),
+        surfaceBright = animateThemeColor(target.surfaceBright),
+        surfaceContainerLowest = animateThemeColor(target.surfaceContainerLowest),
+        surfaceContainerLow = animateThemeColor(target.surfaceContainerLow),
+        surfaceContainer = animateThemeColor(target.surfaceContainer),
+        surfaceContainerHigh = animateThemeColor(target.surfaceContainerHigh),
+        surfaceContainerHighest = animateThemeColor(target.surfaceContainerHighest),
+        outline = animateThemeColor(target.outline),
+        outlineVariant = animateThemeColor(target.outlineVariant),
+        inverseSurface = animateThemeColor(target.inverseSurface),
+        inverseOnSurface = animateThemeColor(target.inverseOnSurface),
+        inversePrimary = animateThemeColor(target.inversePrimary)
+    )
 }
 
 @Composable
@@ -464,12 +717,22 @@ fun OneFamilyTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val observedPrimaryOption by LocalAccountSessionManager.primaryColorOption.collectAsStateWithLifecycle()
     val observedCustomArgb by LocalAccountSessionManager.customPrimaryColorArgb.collectAsStateWithLifecycle()
     val observedAmoledDark by LocalAccountSessionManager.amoledDarkEnabled.collectAsStateWithLifecycle()
     val effectivePrimaryOption = primaryColorOption ?: observedPrimaryOption
     val effectiveCustomArgb = customPrimaryColorArgb ?: observedCustomArgb
     val effectiveAmoledDark = amoledDark ?: observedAmoledDark
+
+    androidx.compose.runtime.SideEffect {
+        val window = (context as? android.app.Activity)?.window
+        if (window != null) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
 
     val configuration = LocalConfiguration.current
     val screenWidthDp = configuration.screenWidthDp.coerceAtLeast(320)
@@ -510,7 +773,7 @@ fun OneFamilyTheme(
             .getOrElse { Typography }
     }
 
-    val colorScheme = remember(context, darkTheme, effectivePrimaryOption, effectiveCustomArgb, effectiveAmoledDark) {
+    val targetColorScheme = remember(context, darkTheme, effectivePrimaryOption, effectiveCustomArgb, effectiveAmoledDark) {
         resolveAppColorScheme(
             context = context,
             darkTheme = darkTheme,
@@ -519,13 +782,15 @@ fun OneFamilyTheme(
             amoledDark = effectiveAmoledDark
         )
     }
+    val animatedColorScheme = rememberAnimatedColorScheme(targetColorScheme)
 
     CompositionLocalProvider(LocalAppDimens provides appDimens) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = animatedColorScheme,
             typography = responsiveTypography,
             shapes = AppShapes,
             content = content
         )
     }
 }
+

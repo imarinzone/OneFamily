@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -3160,8 +3161,8 @@ fun ExpenseTransactionItemCard(
                                 val safeTagId = cleanTag.lowercase().replace(Regex("[^a-z0-9]+"), "_")
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = Color(0xFF8AB4F8).copy(alpha = 0.24f),
-                                    border = BorderStroke(0.8.dp, Color(0xFF8AB4F8).copy(alpha = 0.45f)),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .clickable {
@@ -3174,7 +3175,7 @@ fun ExpenseTransactionItemCard(
                                         text = "#$cleanTag",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF8AB4F8),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                     )
                                 }
@@ -4087,167 +4088,341 @@ fun PrimaryColorSelectorBar(
     }
 }
 
-private val CUSTOM_COLOR_SPECTRUM_SWATCHES = listOf(
-    0xFF65A30DL, // Kiwi Green
-    0xFF84CC16L, // Fresh Lime
-    0xFF16A34AL, // Forest Green
-    0xFF0D9488L, // Emerald Teal
-    0xFF0284C7L, // Ocean Blue
-    0xFF2563EBL, // Cobalt Blue
-    0xFF4F46E5L, // Royal Indigo
-    0xFF7C3AEDL, // Violet Berry
-    0xFF9333EAL, // Electric Purple
-    0xFFDB2777L, // Rose Pink
-    0xFFE11D48L, // Crimson Ruby
-    0xFFFF5A5FL, // Coral Pop
-    0xFFEA580CL, // Tangerine Orange
-    0xFFD97706L, // Sunny Amber
-    0xFFCA8A04L, // Golden Olive
-    0xFF475569L  // Slate Charcoal
-)
-
 @Composable
 fun CustomPrimaryColorPickerDialog(
     initialColorArgb: Long,
     onDismiss: () -> Unit,
     onConfirmColor: (Long) -> Unit
 ) {
-    val cleanInitial = initialColorArgb or 0xFF000000L
-    var red by remember { mutableFloatStateOf(((cleanInitial shr 16) and 0xFF).toFloat()) }
-    var green by remember { mutableFloatStateOf(((cleanInitial shr 8) and 0xFF).toFloat()) }
-    var blue by remember { mutableFloatStateOf((cleanInitial and 0xFF).toFloat()) }
+    val performHaptic = rememberAppHapticPerformer()
+    val cleanInitial = (initialColorArgb or 0xFF000000L).toInt()
+    val initialHsv = remember(cleanInitial) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(cleanInitial, it) }
+    }
+    var hue by remember { mutableFloatStateOf(initialHsv[0].coerceIn(0f, 360f)) }
+    var saturation by remember { mutableFloatStateOf(initialHsv[1].coerceIn(0.05f, 1f)) }
+    var value by remember { mutableFloatStateOf(initialHsv[2].coerceIn(0.15f, 1f)) }
 
-    val currentArgb = (0xFFL shl 24) or
-        ((red.roundToInt().coerceIn(0, 255).toLong()) shl 16) or
-        ((green.roundToInt().coerceIn(0, 255).toLong()) shl 8) or
-        (blue.roundToInt().coerceIn(0, 255).toLong())
+    val selectedColor = remember(hue, saturation, value) {
+        Color.hsv(hue.coerceIn(0f, 360f), saturation.coerceIn(0f, 1f), value.coerceIn(0f, 1f))
+    }
+    val currentArgb = remember(selectedColor) {
+        val r = (selectedColor.red * 255f).roundToInt().coerceIn(0, 255).toLong()
+        val g = (selectedColor.green * 255f).roundToInt().coerceIn(0, 255).toLong()
+        val b = (selectedColor.blue * 255f).roundToInt().coerceIn(0, 255).toLong()
+        (0xFFL shl 24) or (r shl 16) or (g shl 8) or b
+    }
 
-    var hexInput by remember(currentArgb) {
-        mutableStateOf(String.format(Locale.US, "#%06X", currentArgb and 0xFFFFFFL))
+    val isDarkPreview = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val observedAmoled by LocalAccountSessionManager.amoledDarkEnabled.collectAsStateWithLifecycle()
+    val previewScheme = remember(selectedColor, isDarkPreview, observedAmoled) {
+        com.example.ui.theme.buildExpressiveM3ColorScheme(
+            seedColor = selectedColor,
+            darkTheme = isDarkPreview,
+            amoledDark = observedAmoled
+        )
+    }
+
+    val rainbowStops = remember {
+        listOf(
+            Color.hsv(0f, 1f, 1f),
+            Color.hsv(60f, 1f, 1f),
+            Color.hsv(120f, 1f, 1f),
+            Color.hsv(180f, 1f, 1f),
+            Color.hsv(240f, 1f, 1f),
+            Color.hsv(300f, 1f, 1f),
+            Color.hsv(360f, 1f, 1f)
+        )
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("custom_primary_color_dialog"),
+        containerColor = previewScheme.surfaceContainerHigh,
+        titleContentColor = previewScheme.onSurface,
+        textContentColor = previewScheme.onSurface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color(currentArgb))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        .background(previewScheme.primary)
+                        .border(2.dp, previewScheme.outlineVariant, CircleShape)
                 )
-                Text(
-                    text = hexInput,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        text = "Pick Theme Color",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = previewScheme.onSurface
+                    )
+                    Text(
+                        text = "Tap or drag anywhere on the gradient",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = previewScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Curated 16-swatch spectrum grid (4 rows of 4 for >= 48dp accessible touch targets)
-                CUSTOM_COLOR_SPECTRUM_SWATCHES.chunked(4).forEach { rowSwatches ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                // Live Material 3 Expressive Theme Preview Card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = previewScheme.background,
+                    border = BorderStroke(1.dp, previewScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_color_live_preview")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        rowSwatches.forEach { swatchArgb ->
-                            val isMatch = (currentArgb and 0xFFFFFFL) == (swatchArgb and 0xFFFFFFL)
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        red = ((swatchArgb shr 16) and 0xFF).toFloat()
-                                        green = ((swatchArgb shr 8) and 0xFF).toFloat()
-                                        blue = (swatchArgb and 0xFF).toFloat()
-                                    }
-                                    .testTag("custom_swatch_${String.format(Locale.US, "%06x", swatchArgb and 0xFFFFFFL)}"),
-                                contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Live Theme Preview",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = previewScheme.onSurface
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = previewScheme.primary
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(swatchArgb))
-                                        .border(
-                                            width = if (isMatch) 2.5.dp else 1.dp,
-                                            color = if (isMatch) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                            shape = CircleShape
-                                        )
+                                Text(
+                                    text = "Primary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = previewScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = previewScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = previewScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "Surface",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = previewScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = previewScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = "Accent",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = previewScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = previewScheme.tertiaryContainer
+                                ) {
+                                    Text(
+                                        text = "Highlight",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = previewScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // RGB Sliders for any custom primary color
-                Slider(
-                    value = red,
-                    onValueChange = { red = it },
-                    valueRange = 0f..255f,
-                    modifier = Modifier.testTag("custom_color_red_slider")
-                )
-                Slider(
-                    value = green,
-                    onValueChange = { green = it },
-                    valueRange = 0f..255f,
-                    modifier = Modifier.testTag("custom_color_green_slider")
-                )
-                Slider(
-                    value = blue,
-                    onValueChange = { blue = it },
-                    valueRange = 0f..255f,
-                    modifier = Modifier.testTag("custom_color_blue_slider")
-                )
-
-                OutlinedTextField(
-                    value = hexInput,
-                    onValueChange = { raw ->
-                        val cleaned = raw.trim().uppercase(Locale.US)
-                        hexInput = cleaned.take(7)
-                        val hexDigits = cleaned.removePrefix("#")
-                        if (hexDigits.length == 6) {
-                            runCatching {
-                                val parsed = hexDigits.toLong(16)
-                                red = ((parsed shr 16) and 0xFF).toFloat()
-                                green = ((parsed shr 8) and 0xFF).toFloat()
-                                blue = (parsed and 0xFF).toFloat()
-                            }
-                        }
-                    },
-                    singleLine = true,
+                // 2D Saturation (X) x Brightness/Value (Y) Full-Color Gradient Field
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("custom_color_hex_input")
-                )
+                        .height(210.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .border(1.5.dp, previewScheme.outlineVariant, RoundedCornerShape(20.dp))
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                saturation = (offset.x / w).coerceIn(0f, 1f)
+                                value = (1f - (offset.y / h)).coerceIn(0f, 1f)
+                                performHaptic()
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                saturation = (change.position.x / w).coerceIn(0f, 1f)
+                                value = (1f - (change.position.y / h)).coerceIn(0f, 1f)
+                            }
+                        }
+                        .testTag("custom_color_sv_gradient_box")
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val pureHueColor = Color.hsv(hue.coerceIn(0f, 360f), 1f, 1f)
+                        // Horizontal saturation sweep: White -> Full Hue
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.White, pureHueColor)
+                            )
+                        )
+                        // Vertical brightness overlay: Transparent -> Black
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black)
+                            )
+                        )
+
+                        // Floating circular selection loupe
+                        val cx = (saturation.coerceIn(0f, 1f) * size.width).coerceIn(0f, size.width)
+                        val cy = ((1f - value.coerceIn(0f, 1f)) * size.height).coerceIn(0f, size.height)
+                        val center = Offset(cx, cy)
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.35f),
+                            radius = 15.dp.toPx(),
+                            center = center
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 13.dp.toPx(),
+                            center = center
+                        )
+                        drawCircle(
+                            color = selectedColor,
+                            radius = 9.5.dp.toPx(),
+                            center = center
+                        )
+                    }
+                }
+
+                // Full-Spectrum Horizontal Rainbow Hue Bar (>= 48dp accessible touch container)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                hue = ((offset.x / w).coerceIn(0f, 1f)) * 360f
+                                performHaptic()
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                hue = ((change.position.x / w).coerceIn(0f, 1f)) * 360f
+                            }
+                        }
+                        .testTag("custom_color_hue_bar"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                    ) {
+                        val trackRadius = size.height / 2f
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(colors = rainbowStops),
+                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                        )
+                        drawRoundRect(
+                            color = previewScheme.outline.copy(alpha = 0.35f),
+                            cornerRadius = CornerRadius(trackRadius, trackRadius),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+
+                        val thumbX = ((hue.coerceIn(0f, 360f) / 360f) * size.width)
+                            .coerceIn(trackRadius, (size.width - trackRadius).coerceAtLeast(trackRadius))
+                        val thumbCenter = Offset(thumbX, size.height / 2f)
+                        val pureHue = Color.hsv(hue.coerceIn(0f, 360f), 1f, 1f)
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.28f),
+                            radius = 15.dp.toPx(),
+                            center = thumbCenter
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 13.dp.toPx(),
+                            center = thumbCenter
+                        )
+                        drawCircle(
+                            color = pureHue,
+                            radius = 9.5.dp.toPx(),
+                            center = thumbCenter
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirmColor(currentArgb) },
+                onClick = {
+                    performHaptic()
+                    onConfirmColor(currentArgb)
+                },
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = previewScheme.primary,
+                    contentColor = previewScheme.onPrimary
+                ),
                 modifier = Modifier.testTag("apply_custom_primary_color_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
-                    contentDescription = "Apply Color"
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Apply Theme",
+                    fontWeight = FontWeight.Bold
                 )
             }
         },
         dismissButton = {
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Cancel"
-                )
+            androidx.compose.material3.TextButton(
+                onClick = onDismiss,
+                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    contentColor = previewScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.testTag("cancel_custom_primary_color_button")
+            ) {
+                Text("Cancel")
             }
         }
     )
@@ -4269,15 +4444,15 @@ private fun resolveWallpaperPalette(
             listOf(
                 primaryThemeColor,
                 secondaryThemeColor,
-                Color(0xFF38BDF8),
-                Color(0xFF34D399)
+                tertiaryThemeColor,
+                primaryThemeColor.copy(alpha = 0.85f)
             )
         } else {
             listOf(
-                Color(0xFF8C6D53),
                 primaryThemeColor,
                 secondaryThemeColor,
-                tertiaryThemeColor
+                tertiaryThemeColor,
+                secondaryThemeColor.copy(alpha = 0.82f)
             )
         }
 
@@ -5251,7 +5426,7 @@ fun AxioMonthlySpendBarStrip(
     val maxMetric = remember(bars, useIncomeBars) {
         (bars.maxOfOrNull { if (useIncomeBars) it.incomeTotal else it.expenseTotal } ?: 1.0).coerceAtLeast(1.0)
     }
-    val barColor = if (useIncomeBars) BudgetSafeGreen else Color(0xFF4C6EF5)
+    val barColor = if (useIncomeBars) BudgetSafeGreen else MaterialTheme.colorScheme.primary
 
     LaunchedEffect(bars.size) {
         val selectedIdx = bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1)
@@ -5364,8 +5539,8 @@ fun CircularSpendBudgetRingGauge(
     val budgetRatio = if (hasBudget) (totalSpent / monthlyBudget).toFloat().coerceAtLeast(0f) else 0.72f
     val budgetPercent = if (hasBudget) ((totalSpent / monthlyBudget) * 100.0).roundToInt() else 0
     val isOverBudget = hasBudget && totalSpent > monthlyBudget
-    val blueRingColor = Color(0xFF4C6EF5)
-    val coralOverflowColor = Color(0xFFFF8787)
+    val blueRingColor = MaterialTheme.colorScheme.primary
+    val coralOverflowColor = BudgetDangerCoral
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
     val surfaceBg = MaterialTheme.colorScheme.surface
 

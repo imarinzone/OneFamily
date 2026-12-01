@@ -1007,78 +1007,106 @@ private fun InteractiveReceiptSheet(
                             }
                         }
 
-                        val renderScopeAndToolsRow: @Composable () -> Unit = {
-                            if (hasHousehold || onLinkDuplicate != null || (showDeleteButton && onDelete != null)) {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        val renderPersonalFamilyToggle: @Composable () -> Unit = {
+                            if (hasHousehold) {
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("transaction_shared_switch")
                                 ) {
-                                    if (hasHousehold) {
-                                        val stampColor = if (isShared) HouseholdBadgeIndigo else PersonalBadgeTeal
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = stampColor.copy(alpha = 0.14f),
-                                            modifier = Modifier
-                                                .heightIn(min = 40.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .border(1.5.dp, stampColor, RoundedCornerShape(50))
-                                                .clickable {
-                                                    performHaptic()
-                                                    isShared = !isShared
-                                                }
-                                                .testTag("transaction_shared_switch")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(
-                                                    horizontal = 12.dp,
-                                                    vertical = 8.dp
-                                                ),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isShared) Icons.Default.Groups else Icons.Default.Lock,
-                                                    contentDescription = null,
-                                                    tint = stampColor,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = if (isShared) "HOUSEHOLD" else "PERSONAL",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = stampColor,
-                                                    maxLines = 1
-                                                )
+                                    SegmentedButton(
+                                        selected = !isShared,
+                                        onClick = {
+                                            if (isShared) {
+                                                performHaptic()
+                                                isShared = false
                                             }
-                                        }
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = PersonalBadgeTeal.copy(alpha = 0.18f),
+                                            activeContentColor = PersonalBadgeTeal,
+                                            activeBorderColor = PersonalBadgeTeal.copy(alpha = 0.65f)
+                                        ),
+                                        icon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("transaction_scope_personal_segment")
+                                    ) {
+                                        Text(
+                                            text = "Personal",
+                                            fontWeight = if (!isShared) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
                                     }
 
-                                    if (onLinkDuplicate != null || (showDeleteButton && onDelete != null)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            if (onLinkDuplicate != null) {
-                                                CircularTonalIconButton(
-                                                    icon = Icons.Default.Link,
-                                                    contentDescription = "Link Duplicate SMS / Transaction",
-                                                    onClick = onLinkDuplicate,
-                                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    modifier = Modifier.testTag("edit_dialog_link_duplicate_button")
-                                                )
+                                    SegmentedButton(
+                                        selected = isShared,
+                                        onClick = {
+                                            if (!isShared) {
+                                                performHaptic()
+                                                isShared = true
                                             }
-                                            if (showDeleteButton && onDelete != null) {
-                                                CircularTonalIconButton(
-                                                    icon = Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete Receipt",
-                                                    onClick = onDelete,
-                                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.testTag("edit_dialog_delete_button")
-                                                )
-                                            }
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = HouseholdBadgeIndigo.copy(alpha = 0.18f),
+                                            activeContentColor = HouseholdBadgeIndigo,
+                                            activeBorderColor = HouseholdBadgeIndigo.copy(alpha = 0.65f)
+                                        ),
+                                        icon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Groups,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("transaction_scope_family_segment")
+                                    ) {
+                                        Text(
+                                            text = "Family",
+                                            fontWeight = if (isShared) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val renderSecondaryToolsRow: @Composable () -> Unit = {
+                            if (onLinkDuplicate != null || (showDeleteButton && onDelete != null)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (onLinkDuplicate != null) {
+                                            CircularTonalIconButton(
+                                                icon = Icons.Default.Link,
+                                                contentDescription = "Link Duplicate SMS / Transaction",
+                                                onClick = onLinkDuplicate,
+                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.testTag("edit_dialog_link_duplicate_button")
+                                            )
+                                        }
+                                        if (showDeleteButton && onDelete != null) {
+                                            CircularTonalIconButton(
+                                                icon = Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete Receipt",
+                                                onClick = onDelete,
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.testTag("edit_dialog_delete_button")
+                                            )
                                         }
                                     }
                                 }
@@ -1389,6 +1417,11 @@ private fun InteractiveReceiptSheet(
                             }
                         }
 
+                        if (hasHousehold) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            renderPersonalFamilyToggle()
+                        }
+
                         if (isEditMode) {
                             // Simplified Edit Transaction View:
                             // 1) Main Hero Banner showing ONLY the editable amount
@@ -1617,7 +1650,7 @@ private fun InteractiveReceiptSheet(
 
                                     renderTypeSegmentedRow()
 
-                                    renderScopeAndToolsRow()
+                                    renderSecondaryToolsRow()
 
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         renderPaymentAccountDateBlock()
@@ -1648,11 +1681,6 @@ private fun InteractiveReceiptSheet(
                             }
                         } else {
                             // Full Add New Transaction Flow
-                            if (hasHousehold) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                renderScopeAndToolsRow()
-                            }
-
                             Spacer(modifier = Modifier.height(10.dp))
                             renderTypeSegmentedRow()
 

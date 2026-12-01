@@ -519,7 +519,7 @@ private fun ActiveDrilldownFilterPillsRow(
             val cleanTag = selectedTag.trim().removePrefix("#")
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Color(0xFF8AB4F8).copy(alpha = 0.22f),
+                color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier
                     .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(50))
@@ -537,14 +537,14 @@ private fun ActiveDrilldownFilterPillsRow(
                         text = "#$cleanTag",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF8AB4F8),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Clear Tag Filter",
-                        tint = Color(0xFF8AB4F8),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
                 }

@@ -70,7 +70,38 @@ object LocalAccountSessionManager {
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
     const val DEFAULT_TEST_UID = "local_user_test"
+    const val DEFAULT_TEST_DISPLAY_NAME = "Mock User"
+    const val DEFAULT_TEST_EMAIL = "test@onefamily.local"
+
+    const val DEFAULT_TEST_FAMILY_USERNAME = "family"
+    const val DEFAULT_TEST_FAMILY_PASSWORD = "pass"
+    const val DEFAULT_TEST_FAMILY_UID = "local_user_test_family"
+    const val DEFAULT_TEST_FAMILY_DISPLAY_NAME = "Priya (Family)"
+    const val DEFAULT_TEST_FAMILY_EMAIL = "family@onefamily.local"
+
     const val DEFAULT_TEST_HOUSEHOLD_ID = "local_household_test"
+
+    fun isBuiltInTestUid(uid: String): Boolean =
+        uid == DEFAULT_TEST_UID || uid == DEFAULT_TEST_FAMILY_UID
+
+    fun isBuiltInTestUsername(username: String): Boolean {
+        val norm = username.trim().lowercase()
+        return norm == DEFAULT_TEST_USERNAME || norm == DEFAULT_TEST_FAMILY_USERNAME
+    }
+
+    fun builtInTestPrimaryUser(): LocalAuthUser = LocalAuthUser(
+        uid = DEFAULT_TEST_UID,
+        username = DEFAULT_TEST_USERNAME,
+        displayName = DEFAULT_TEST_DISPLAY_NAME,
+        email = DEFAULT_TEST_EMAIL
+    )
+
+    fun builtInTestFamilyUser(): LocalAuthUser = LocalAuthUser(
+        uid = DEFAULT_TEST_FAMILY_UID,
+        username = DEFAULT_TEST_FAMILY_USERNAME,
+        displayName = DEFAULT_TEST_FAMILY_DISPLAY_NAME,
+        email = DEFAULT_TEST_FAMILY_EMAIL
+    )
 
     private val _activeUser = MutableStateFlow<LocalAuthUser?>(null)
     val activeUser: StateFlow<LocalAuthUser?> = _activeUser.asStateFlow()
@@ -169,6 +200,17 @@ object LocalAccountSessionManager {
             _learnedMerchantRules.value = decodeLearnedMerchantRules(prefs.getString(KEY_LEARNED_MERCHANT_RULES, null))
             _autoLearningSettings.value = decodeAutoLearningSettings(prefs.getString(KEY_AUTO_LEARNING_SETTINGS, null))
             initialized = true
+
+            // Auto-upgrade any already signed-in built-in mock user session so Mock Family data appears immediately
+            _activeUser.value?.let { active ->
+                if (isBuiltInTestUid(active.uid)) {
+                    if (!_householdFeatureEnabled.value && !prefs.contains(KEY_HOUSEHOLD_FEATURE_ENABLED)) {
+                        _householdFeatureEnabled.value = true
+                        prefs.edit().putBoolean(KEY_HOUSEHOLD_FEATURE_ENABLED, true).apply()
+                    }
+                    LocalAccountDataStore.ensureDefaultDataForUser(context, active)
+                }
+            }
         }
     }
 
@@ -1009,6 +1051,7 @@ object LocalAccountSessionManager {
     fun buildCleanLocalUid(rawUsername: String): String {
         val normalized = rawUsername.trim().lowercase()
         if (normalized == DEFAULT_TEST_USERNAME) return DEFAULT_TEST_UID
+        if (normalized == DEFAULT_TEST_FAMILY_USERNAME) return DEFAULT_TEST_FAMILY_UID
         val sanitized = normalized
             .replace(Regex("[^a-z0-9_\\-]"), "_")
             .replace(Regex("_+"), "_")
@@ -1089,14 +1132,14 @@ object LocalAccountSessionManager {
         // treat sign-in as a fresh account creation automatically.
         val deletedKeys = decodeStringSet(prefs.getString(KEY_DELETED_RESET_KEYS, null))
         val cleanUidCandidate = buildCleanLocalUid(username)
-        val wasDeletedAccount = username != DEFAULT_TEST_USERNAME && (
+        val wasDeletedAccount = !isBuiltInTestUsername(username) && (
             username in deletedKeys ||
                 cleanUidCandidate in deletedKeys ||
                 "local_user_$username" in deletedKeys
             )
 
         if (record == null || wasDeletedAccount) {
-            if (username != DEFAULT_TEST_USERNAME) {
+            if (!isBuiltInTestUsername(username)) {
                 val inferredName = username.substringBefore("@")
                     .replace(Regex("[._\\-]+"), " ")
                     .trim()
@@ -1111,7 +1154,7 @@ object LocalAccountSessionManager {
                 )
             }
             return Result.failure(
-                IllegalArgumentException("Username '$username' not found. Try 'test' / 'pass' or tap Create Account.")
+                IllegalArgumentException("Username '$username' not found. Try 'test' / 'pass', 'family' / 'pass', or tap Create Account.")
             )
         }
 
@@ -1120,25 +1163,35 @@ object LocalAccountSessionManager {
             return Result.failure(IllegalArgumentException("Incorrect password for '$username'."))
         }
 
-        val defaultName = if (username == DEFAULT_TEST_USERNAME) {
-            "Mock User"
-        } else {
-            username.substringBefore("@").replaceFirstChar { it.uppercase() }
+        val defaultName = when (username) {
+            DEFAULT_TEST_USERNAME -> DEFAULT_TEST_DISPLAY_NAME
+            DEFAULT_TEST_FAMILY_USERNAME -> DEFAULT_TEST_FAMILY_DISPLAY_NAME
+            else -> username.substringBefore("@").replaceFirstChar { it.uppercase() }
         }
         val storedName = record.optString("displayName", defaultName)
-        val finalDisplayName = if (username == DEFAULT_TEST_USERNAME && (storedName == "Test User" || storedName.isBlank())) "Mock User" else storedName
-        val resolvedUid = if (username == DEFAULT_TEST_USERNAME) {
-            DEFAULT_TEST_UID
-        } else {
-            val rawStoredUid = record.optString("uid", "").trim()
-            if (rawStoredUid.isBlank() || rawStoredUid.contains("@") || rawStoredUid.contains(".")) {
-                cleanUidCandidate
-            } else {
-                rawStoredUid
+        val finalDisplayName = when {
+            username == DEFAULT_TEST_USERNAME && (storedName == "Test User" || storedName.isBlank()) -> DEFAULT_TEST_DISPLAY_NAME
+            username == DEFAULT_TEST_FAMILY_USERNAME && storedName.isBlank() -> DEFAULT_TEST_FAMILY_DISPLAY_NAME
+            else -> storedName
+        }
+        val resolvedUid = when (username) {
+            DEFAULT_TEST_USERNAME -> DEFAULT_TEST_UID
+            DEFAULT_TEST_FAMILY_USERNAME -> DEFAULT_TEST_FAMILY_UID
+            else -> {
+                val rawStoredUid = record.optString("uid", "").trim()
+                if (rawStoredUid.isBlank() || rawStoredUid.contains("@") || rawStoredUid.contains(".")) {
+                    cleanUidCandidate
+                } else {
+                    rawStoredUid
+                }
             }
         }
         val resolvedEmail = record.optString("email", "").takeIf { it.isNotBlank() }
-            ?: if (username.contains("@")) username else "$username@onefamily.local"
+            ?: when (username) {
+                DEFAULT_TEST_USERNAME -> DEFAULT_TEST_EMAIL
+                DEFAULT_TEST_FAMILY_USERNAME -> DEFAULT_TEST_FAMILY_EMAIL
+                else -> if (username.contains("@")) username else "$username@onefamily.local"
+            }
 
         if (record.optString("uid") != resolvedUid || record.optString("email") != resolvedEmail) {
             record.put("uid", resolvedUid)
@@ -1155,6 +1208,9 @@ object LocalAccountSessionManager {
         )
         prepareUserLoginAfterAuth(context, user.uid, user.email)
         setActiveUser(prefs, user)
+        if (isBuiltInTestUid(user.uid)) {
+            setHouseholdFeatureEnabled(context, true)
+        }
         LocalAccountDataStore.ensureDefaultDataForUser(context, user)
         return Result.success(user)
     }
@@ -1180,10 +1236,10 @@ object LocalAccountSessionManager {
         val accountsObj = getCredentialsMap(prefs)
         val uid = buildCleanLocalUid(username)
         val displayName = rawDisplayName.trim().ifBlank {
-            if (username == DEFAULT_TEST_USERNAME) {
-                "Mock User"
-            } else {
-                username.substringBefore("@")
+            when (username) {
+                DEFAULT_TEST_USERNAME -> DEFAULT_TEST_DISPLAY_NAME
+                DEFAULT_TEST_FAMILY_USERNAME -> DEFAULT_TEST_FAMILY_DISPLAY_NAME
+                else -> username.substringBefore("@")
                     .replace(Regex("[._\\-]+"), " ")
                     .trim()
                     .replaceFirstChar { it.uppercase() }
@@ -1194,7 +1250,7 @@ object LocalAccountSessionManager {
 
         // If this is a non-test user registering (or re-registering after deleting their account),
         // guarantee a clean slate with initial SMS sync reset to false.
-        if (username != DEFAULT_TEST_USERNAME) {
+        if (!isBuiltInTestUsername(username)) {
             val deletedKeys = decodeStringSet(prefs.getString(KEY_DELETED_RESET_KEYS, null)).toMutableSet()
             deletedKeys.remove(uid)
             deletedKeys.remove("local_user_$username")
@@ -1273,7 +1329,7 @@ object LocalAccountSessionManager {
         val iter = accountsObj.keys()
         while (iter.hasNext()) {
             val key = iter.next()
-            if (key == DEFAULT_TEST_USERNAME) continue
+            if (isBuiltInTestUsername(key)) continue
             val rec = accountsObj.optJSONObject(key)
             val recUid = rec?.optString("uid").orEmpty()
             val recEmail = rec?.optString("email").orEmpty().trim().lowercase()
@@ -1289,7 +1345,7 @@ object LocalAccountSessionManager {
         keysToRemove.forEach { accountsObj.remove(it) }
 
         val deletedKeys = decodeStringSet(p.getString(KEY_DELETED_RESET_KEYS, null)).toMutableSet()
-        deletedKeys.addAll(relatedUids.filter { it.isNotBlank() && it != DEFAULT_TEST_UID })
+        deletedKeys.addAll(relatedUids.filter { it.isNotBlank() && !isBuiltInTestUid(it) })
         if (cleanEmail.isNotBlank()) deletedKeys.add(cleanEmail)
         keysToRemove.forEach { deletedKeys.add(it.lowercase()) }
         saveStringSet(context, KEY_DELETED_RESET_KEYS, deletedKeys)
@@ -1324,16 +1380,32 @@ object LocalAccountSessionManager {
 
     private fun seedBuiltInTestAccount(prefs: SharedPreferences) {
         val accountsObj = getCredentialsMap(prefs)
-        val existing = accountsObj.optJSONObject(DEFAULT_TEST_USERNAME)
-        if (existing == null || existing.optString("displayName") == "Test User") {
+        var changed = false
+        val existingPrimary = accountsObj.optJSONObject(DEFAULT_TEST_USERNAME)
+        if (existingPrimary == null || existingPrimary.optString("displayName") == "Test User") {
             val testRecord = JSONObject().apply {
                 put("uid", DEFAULT_TEST_UID)
                 put("username", DEFAULT_TEST_USERNAME)
                 put("password", DEFAULT_TEST_PASSWORD)
-                put("displayName", "Mock User")
-                put("email", "test@onefamily.local")
+                put("displayName", DEFAULT_TEST_DISPLAY_NAME)
+                put("email", DEFAULT_TEST_EMAIL)
             }
             accountsObj.put(DEFAULT_TEST_USERNAME, testRecord)
+            changed = true
+        }
+        val existingFamily = accountsObj.optJSONObject(DEFAULT_TEST_FAMILY_USERNAME)
+        if (existingFamily == null) {
+            val familyRecord = JSONObject().apply {
+                put("uid", DEFAULT_TEST_FAMILY_UID)
+                put("username", DEFAULT_TEST_FAMILY_USERNAME)
+                put("password", DEFAULT_TEST_FAMILY_PASSWORD)
+                put("displayName", DEFAULT_TEST_FAMILY_DISPLAY_NAME)
+                put("email", DEFAULT_TEST_FAMILY_EMAIL)
+            }
+            accountsObj.put(DEFAULT_TEST_FAMILY_USERNAME, familyRecord)
+            changed = true
+        }
+        if (changed) {
             prefs.edit().putString(KEY_CREDENTIALS_MAP, accountsObj.toString()).apply()
         }
     }
@@ -1434,7 +1506,7 @@ object LocalAccountDataStore {
             val rawExpenses = decodeExpenses(p.getString(KEY_EXPENSES, null))
             val validExpenses = rawExpenses
                 .filter {
-                    it.userId == LocalAccountSessionManager.DEFAULT_TEST_UID ||
+                    LocalAccountSessionManager.isBuiltInTestUid(it.userId) ||
                         (!it.id.startsWith("mock_tx_") && !it.id.startsWith("demo_"))
                 }
                 .map { sanitizeUnbackedSmsTransaction(it) }
@@ -1501,7 +1573,12 @@ object LocalAccountDataStore {
         if (uid.isBlank()) return emptySet()
         val map = smsRawMapFlow.value
         expensesFlow.value
-            .filter { it.userId == uid || (it.memberUids.contains(uid) && (uid == LocalAccountSessionManager.DEFAULT_TEST_UID || it.userId != LocalAccountSessionManager.DEFAULT_TEST_UID)) }
+            .filter {
+                it.userId == uid || (
+                    it.memberUids.contains(uid) &&
+                        (LocalAccountSessionManager.isBuiltInTestUid(uid) || !LocalAccountSessionManager.isBuiltInTestUid(it.userId))
+                    )
+            }
             .flatMap { tx ->
                 val rawBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
                 val notesKeys = if (rawBody.isNotBlank() && tx.smsSignature.isNotBlank()) {
@@ -1539,7 +1616,7 @@ object LocalAccountDataStore {
         // Synthetic mock entries are preserved only for the demo Test User; real users never get synthetic entries
         // Also filter out any SMS-backed entry whose raw SMS body is a mandate, bill reminder, or non-Cashiro SMS
         val cleaned = sanitizedList.filter { tx ->
-            if (tx.userId == LocalAccountSessionManager.DEFAULT_TEST_UID) {
+            if (LocalAccountSessionManager.isBuiltInTestUid(tx.userId)) {
                 true
             } else if (tx.id.startsWith("mock_tx_") || tx.id.startsWith("demo_")) {
                 false
@@ -1682,33 +1759,96 @@ object LocalAccountDataStore {
         val currentProfiles = profilesFlow.value.toMutableMap()
         val currentHouseholds = householdsFlow.value.toMutableMap()
 
-        // Pre-seed a default household for the built-in `test` user so Household & Personal
-        // division works immediately upon logging in with `test` / `pass`.
-        val isTestUser = user.uid == LocalAccountSessionManager.DEFAULT_TEST_UID
+        // Pre-seed a shared 2-member household for the built-in mock accounts (`test` & `family`)
+        // so Family Budget color badges, member filter pills, and Personal/Family toggling work immediately.
+        val isTestUser = LocalAccountSessionManager.isBuiltInTestUid(user.uid)
         val defaultHouseholdId = if (isTestUser) LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID else ""
+        val primaryMockUser = LocalAccountSessionManager.builtInTestPrimaryUser()
+        val familyMockUser = LocalAccountSessionManager.builtInTestFamilyUser()
 
-        if (isTestUser && !currentHouseholds.containsKey(defaultHouseholdId)) {
-            currentHouseholds[defaultHouseholdId] = Household(
-                id = defaultHouseholdId,
-                name = "Test Family Home",
-                ownerUid = user.uid,
-                joinCode = "TEST01",
-                memberUids = listOf(user.uid),
-                memberNames = mapOf(user.uid to user.displayName),
-                memberEmails = mapOf(user.uid to user.email),
-                invitedEmails = emptyList(),
-                monthlyBudgetLimit = 0.0,
-                currencySymbol = "₹",
-                createdAt = Timestamp.now(),
-                updatedAt = Timestamp.now()
+        if (isTestUser) {
+            val allTestMemberUids = listOf(primaryMockUser.uid, familyMockUser.uid)
+            val allTestMemberNames = mapOf(
+                primaryMockUser.uid to primaryMockUser.displayName,
+                familyMockUser.uid to familyMockUser.displayName
             )
-            householdsFlow.value = currentHouseholds
-            saveHouseholds(currentHouseholds)
-        } else if (isTestUser && currentHouseholds[defaultHouseholdId]?.monthlyBudgetLimit == 75000.0) {
-            val existingHh = currentHouseholds[defaultHouseholdId]!!
-            currentHouseholds[defaultHouseholdId] = existingHh.copy(monthlyBudgetLimit = 0.0)
-            householdsFlow.value = currentHouseholds
-            saveHouseholds(currentHouseholds)
+            val allTestMemberEmails = mapOf(
+                primaryMockUser.uid to primaryMockUser.email,
+                familyMockUser.uid to familyMockUser.email
+            )
+
+            val existingHh = currentHouseholds[defaultHouseholdId]
+            if (existingHh == null) {
+                currentHouseholds[defaultHouseholdId] = Household(
+                    id = defaultHouseholdId,
+                    name = "Test Family Home",
+                    ownerUid = primaryMockUser.uid,
+                    joinCode = "TEST01",
+                    memberUids = allTestMemberUids,
+                    memberNames = allTestMemberNames,
+                    memberEmails = allTestMemberEmails,
+                    invitedEmails = emptyList(),
+                    monthlyBudgetLimit = 0.0,
+                    currencySymbol = "₹",
+                    createdAt = Timestamp.now(),
+                    updatedAt = Timestamp.now()
+                )
+                householdsFlow.value = currentHouseholds
+                saveHouseholds(currentHouseholds)
+            } else {
+                // Upgrade existing mock household so Mock Family Member is automatically included
+                val needsMemberUpgrade = familyMockUser.uid !in existingHh.memberUids ||
+                    primaryMockUser.uid !in existingHh.memberUids ||
+                    existingHh.memberNames[familyMockUser.uid].isNullOrBlank()
+                val needsBudgetReset = existingHh.monthlyBudgetLimit == 75000.0
+                if (needsMemberUpgrade || needsBudgetReset) {
+                    currentHouseholds[defaultHouseholdId] = existingHh.copy(
+                        memberUids = (existingHh.memberUids + allTestMemberUids).distinct(),
+                        memberNames = allTestMemberNames + existingHh.memberNames,
+                        memberEmails = allTestMemberEmails + existingHh.memberEmails,
+                        monthlyBudgetLimit = if (needsBudgetReset) 0.0 else existingHh.monthlyBudgetLimit,
+                        updatedAt = Timestamp.now()
+                    )
+                    householdsFlow.value = currentHouseholds
+                    saveHouseholds(currentHouseholds)
+                }
+            }
+
+            // Ensure profiles exist for both built-in mock users
+            var profilesChanged = false
+            listOf(primaryMockUser, familyMockUser).forEach { mockUser ->
+                val existingProf = currentProfiles[mockUser.uid]
+                if (existingProf == null) {
+                    currentProfiles[mockUser.uid] = UserProfile(
+                        id = mockUser.uid,
+                        uid = mockUser.uid,
+                        email = mockUser.email,
+                        displayName = mockUser.displayName,
+                        photoUrl = "",
+                        activeHouseholdId = defaultHouseholdId,
+                        personalMonthlyBudget = 0.0,
+                        currencySymbol = "₹",
+                        createdAt = Timestamp.now(),
+                        updatedAt = Timestamp.now()
+                    )
+                    profilesChanged = true
+                } else if (existingProf.activeHouseholdId.isBlank() || existingProf.personalMonthlyBudget == 35000.0) {
+                    currentProfiles[mockUser.uid] = existingProf.copy(
+                        activeHouseholdId = existingProf.activeHouseholdId.ifBlank { defaultHouseholdId },
+                        personalMonthlyBudget = if (existingProf.personalMonthlyBudget == 35000.0) 0.0 else existingProf.personalMonthlyBudget,
+                        updatedAt = Timestamp.now()
+                    )
+                    profilesChanged = true
+                }
+            }
+            if (profilesChanged) {
+                profilesFlow.value = currentProfiles
+                saveProfiles(currentProfiles)
+            }
+
+            seedMockDataForTestUser(primaryMockUser, defaultHouseholdId)
+            seedMockDataForFamilyUser(familyMockUser, defaultHouseholdId)
+            return
         }
 
         if (!currentProfiles.containsKey(user.uid)) {
@@ -1725,24 +1865,44 @@ object LocalAccountDataStore {
                 updatedAt = Timestamp.now()
             )
             profilesFlow.value = currentProfiles
+            saveProfiles(currentProfiles)
         } else if (currentProfiles[user.uid]?.personalMonthlyBudget == 35000.0) {
             val existingProf = currentProfiles[user.uid]!!
             currentProfiles[user.uid] = existingProf.copy(personalMonthlyBudget = 0.0)
             profilesFlow.value = currentProfiles
             saveProfiles(currentProfiles)
         }
-
-        if (isTestUser) {
-            seedMockDataForTestUser(user, defaultHouseholdId)
-        }
     }
 
     private fun seedMockDataForTestUser(user: LocalAuthUser, householdId: String) {
         seedDefaultAccountsIfEmpty(user)
+        val householdMemberUids = listOf(
+            LocalAccountSessionManager.DEFAULT_TEST_UID,
+            LocalAccountSessionManager.DEFAULT_TEST_FAMILY_UID
+        )
 
-        // Seed realistic mock transactions across past 3 months for the Test/Demo user
+        // Backfill memberUids on any previously seeded Mock User shared transactions so Mock Family sees them
+        val existingExpenses = expensesFlow.value
+        val needsMemberBackfill = existingExpenses.any {
+            it.userId == user.uid &&
+                it.householdId == householdId &&
+                it.visibility == "SHARED" &&
+                LocalAccountSessionManager.DEFAULT_TEST_FAMILY_UID !in it.memberUids
+        }
+        if (needsMemberBackfill) {
+            val backfilled = existingExpenses.map { tx ->
+                if (tx.userId == user.uid && tx.householdId == householdId && tx.visibility == "SHARED") {
+                    tx.copy(memberUids = (tx.memberUids + householdMemberUids).distinct())
+                } else {
+                    tx
+                }
+            }
+            expensesFlow.value = backfilled
+            saveExpenses(backfilled)
+        }
+
+        // Seed realistic mock transactions across past 3 months for the primary Test/Demo user
         if (expensesFlow.value.none { it.userId == user.uid }) {
-            val memberUids = listOf(user.uid)
             val mockList = mutableListOf<ExpenseTransaction>()
             val rawMapUpdates = smsRawMapFlow.value.toMutableMap()
 
@@ -1841,7 +2001,123 @@ object LocalAccountDataStore {
                         smsSignature = sig,
                         referenceNumber = def.ref,
                         transactionDateMillis = txMillis,
-                        memberUids = memberUids,
+                        memberUids = if (def.isShared) householdMemberUids else listOf(user.uid),
+                        createdAt = Timestamp(Date(txMillis)),
+                        updatedAt = Timestamp.now()
+                    )
+                )
+            }
+
+            smsRawMapFlow.value = rawMapUpdates
+            saveSmsRawMap(rawMapUpdates)
+
+            val updatedExpenses = (expensesFlow.value + mockList).sortedByDescending { it.transactionDateMillis }
+            expensesFlow.value = updatedExpenses
+            saveExpenses(updatedExpenses)
+        }
+    }
+
+    private fun seedMockDataForFamilyUser(familyUser: LocalAuthUser, householdId: String) {
+        seedDefaultFamilyAccountsIfEmpty(familyUser)
+
+        if (expensesFlow.value.none { it.userId == familyUser.uid }) {
+            val householdMemberUids = listOf(
+                LocalAccountSessionManager.DEFAULT_TEST_UID,
+                familyUser.uid
+            )
+            val mockList = mutableListOf<ExpenseTransaction>()
+            val rawMapUpdates = smsRawMapFlow.value.toMutableMap()
+
+            data class FamilyMockDef(
+                val monthOffset: Int,
+                val dayOfMonth: Int,
+                val hour: Int,
+                val title: String,
+                val amount: Double,
+                val type: String,
+                val category: String,
+                val accountName: String,
+                val paymentMode: String,
+                val isShared: Boolean,
+                val sender: String,
+                val smsBody: String,
+                val ref: String
+            )
+
+            val familyDefs = listOf(
+                // Month 0 (Current Month) — Shared Household + Personal
+                FamilyMockDef(0, 2, 10, "TCS Monthly Salary", 78000.0, "INCOME", "Salary & Income", "SBI Savings A/c", "BANK", true, "VM-SBIBNK", "Rs. 78,000.00 credited to A/c XX6789 on 02-11-2026 by TCS SALARY NEFT Ref 6611223344. Avl Bal: Rs. 1,14,200.00.", "FAM9901"),
+                FamilyMockDef(0, 4, 18, "Blinkit Fresh Groceries", 2180.0, "EXPENSE", "Groceries", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 2,180.00 debited from A/c XX6789 on 04-11-2026 at Blinkit via UPI Ref 6622334455. Avl Bal: Rs. 1,12,020.00.", "FAM9902"),
+                FamilyMockDef(0, 6, 13, "Zomato Weekend Family Brunch", 1860.0, "EXPENSE", "Food & Dining", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 1,860.00 spent on HDFC Regalia Card 3344 at Zomato on 06-11-2026. Avail Limit: Rs. 1,98,140.00.", "FAM9903"),
+                FamilyMockDef(0, 8, 11, "JioFiber & Family OTT Bundle", 1499.0, "EXPENSE", "Bills & Utilities", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 1,499.00 debited from A/c XX6789 on 08-11-2026 to JioFiber Broadband via UPI Ref 6633445566. Avl Bal: Rs. 1,10,521.00.", "FAM9904"),
+                FamilyMockDef(0, 10, 16, "IKEA Home Kitchen Organizers", 3250.0, "EXPENSE", "Shopping", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 3,250.00 spent on HDFC Regalia Card 3344 at IKEA India on 10-11-2026. Avail Limit: Rs. 1,94,890.00.", "FAM9905"),
+                FamilyMockDef(0, 12, 19, "MedPlus Family Health Pack", 940.0, "EXPENSE", "Health & Fitness", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 940.00 debited from A/c XX6789 on 12-11-2026 at MedPlus Pharmacy via UPI Ref 6644556677. Avl Bal: Rs. 1,09,581.00.", "FAM9906"),
+                FamilyMockDef(0, 14, 15, "IndianOil Highway Fuel", 2200.0, "EXPENSE", "Fuel & Travel", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 2,200.00 spent on HDFC Regalia Card 3344 at IndianOil on 14-11-2026. Avail Limit: Rs. 1,92,690.00.", "FAM9907"),
+                FamilyMockDef(0, 16, 17, "Blinkit Cashback Reward", 180.0, "INCOME", "Cashback", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 180.00 cashback credited to A/c XX6789 on 16-11-2026 from Blinkit Offer Ref 6655667788. Avl Bal: Rs. 1,09,761.00.", "FAM9908"),
+                FamilyMockDef(0, 18, 12, "Nykaa Skincare Essentials", 1950.0, "EXPENSE", "Shopping", "HDFC Regalia Card", "CARD", false, "VM-HDFCBK", "Alert: Rs. 1,950.00 spent on HDFC Regalia Card 3344 at Nykaa on 18-11-2026.", "FAM9909"),
+                FamilyMockDef(0, 20, 8, "Cult.fit Yoga Membership", 2400.0, "EXPENSE", "Health & Fitness", "SBI Savings A/c", "UPI", false, "VM-SBIBNK", "Rs. 2,400.00 debited from A/c XX6789 on 20-11-2026 to Cult.fit via UPI Ref 6677889900.", "FAM9910"),
+
+                // Month -1 (Previous Month)
+                FamilyMockDef(-1, 2, 10, "TCS Monthly Salary", 78000.0, "INCOME", "Salary & Income", "SBI Savings A/c", "BANK", true, "VM-SBIBNK", "Rs. 78,000.00 credited to A/c XX6789 on 02-10-2026 by TCS SALARY NEFT Ref 6511223344.", "FAM9801"),
+                FamilyMockDef(-1, 5, 17, "DMart Monthly Pantry Haul", 3850.0, "EXPENSE", "Groceries", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 3,850.00 debited from A/c XX6789 on 05-10-2026 at DMart via UPI Ref 6522334455.", "FAM9802"),
+                FamilyMockDef(-1, 10, 20, "Mainland China Family Dinner", 2640.0, "EXPENSE", "Food & Dining", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 2,640.00 spent on HDFC Regalia Card 3344 at Mainland China on 10-10-2026.", "FAM9803"),
+                FamilyMockDef(-1, 14, 11, "Society Maintenance & Water", 2800.0, "EXPENSE", "Bills & Utilities", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 2,800.00 debited from A/c XX6789 on 14-10-2026 to Apartment Society via UPI Ref 6533445566.", "FAM9804"),
+                FamilyMockDef(-1, 19, 16, "Decathlon Family Sports Gear", 2150.0, "EXPENSE", "Shopping", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 2,150.00 spent on HDFC Regalia Card 3344 at Decathlon on 19-10-2026.", "FAM9805"),
+                FamilyMockDef(-1, 23, 18, "Kindle Store Books", 599.0, "EXPENSE", "Entertainment", "HDFC Regalia Card", "CARD", false, "VM-HDFCBK", "Alert: Rs. 599.00 spent on HDFC Regalia Card 3344 at Amazon Kindle on 23-10-2026.", "FAM9806"),
+
+                // Month -2 (Two Months Ago)
+                FamilyMockDef(-2, 2, 10, "TCS Monthly Salary", 78000.0, "INCOME", "Salary & Income", "SBI Savings A/c", "BANK", true, "VM-SBIBNK", "Rs. 78,000.00 credited to A/c XX6789 on 02-09-2026 by TCS SALARY NEFT Ref 6411223344.", "FAM9701"),
+                FamilyMockDef(-2, 8, 17, "Reliance Fresh Produce", 3120.0, "EXPENSE", "Groceries", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 3,120.00 debited from A/c XX6789 on 08-09-2026 at Reliance Fresh via UPI Ref 6422334455.", "FAM9702"),
+                FamilyMockDef(-2, 15, 13, "Urban Company Deep Cleaning", 1899.0, "EXPENSE", "Bills & Utilities", "SBI Savings A/c", "UPI", true, "VM-SBIBNK", "Rs. 1,899.00 debited from A/c XX6789 on 15-09-2026 at Urban Company via UPI Ref 6433445566.", "FAM9703"),
+                FamilyMockDef(-2, 21, 20, "Pizza Hut Family Movie Night", 1420.0, "EXPENSE", "Food & Dining", "HDFC Regalia Card", "CARD", true, "VM-HDFCBK", "Alert: Rs. 1,420.00 spent on HDFC Regalia Card 3344 at Pizza Hut on 21-09-2026.", "FAM9704")
+            )
+
+            familyDefs.forEachIndexed { idx, def ->
+                val cal = Calendar.getInstance().apply {
+                    if (def.monthOffset != 0) {
+                        add(Calendar.MONTH, def.monthOffset)
+                    }
+                    val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, def.dayOfMonth.coerceAtMost(maxDay))
+                    set(Calendar.HOUR_OF_DAY, def.hour)
+                    set(Calendar.MINUTE, 15)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val txMillis = cal.timeInMillis
+                val docId = "mock_tx_family_${idx + 1}"
+                val hasSmsBacking = def.sender.isNotBlank() && def.smsBody.isNotBlank()
+                val sig = if (hasSmsBacking) "mock_sms_family_sig_${idx + 1}" else ""
+                val targetHouseholdId = if (def.isShared) householdId else ""
+
+                if (hasSmsBacking) {
+                    rawMapUpdates[sig] = SmsRawRecord(
+                        signature = sig,
+                        sender = def.sender,
+                        body = def.smsBody,
+                        timestamp = txMillis
+                    )
+                }
+
+                mockList.add(
+                    ExpenseTransaction(
+                        id = docId,
+                        userId = familyUser.uid,
+                        userName = familyUser.displayName,
+                        householdId = targetHouseholdId,
+                        title = def.title,
+                        amount = def.amount,
+                        type = def.type,
+                        category = def.category,
+                        accountName = def.accountName,
+                        paymentMode = def.paymentMode,
+                        tags = listOf("mock-family", def.accountName.lowercase().replace(" ", "-")),
+                        notes = "",
+                        visibility = if (def.isShared) "SHARED" else "PERSONAL",
+                        smsSignature = sig,
+                        referenceNumber = def.ref,
+                        transactionDateMillis = txMillis,
+                        memberUids = if (def.isShared) householdMemberUids else listOf(familyUser.uid),
                         createdAt = Timestamp(Date(txMillis)),
                         updatedAt = Timestamp.now()
                     )
@@ -1929,8 +2205,52 @@ object LocalAccountDataStore {
                     isSharedVisible = true
                 )
             )
-            accountsFlow.value = defaultAccounts
-            saveAccounts(defaultAccounts)
+            val merged = accountsFlow.value + defaultAccounts
+            accountsFlow.value = merged
+            saveAccounts(merged)
+        }
+    }
+
+    private fun seedDefaultFamilyAccountsIfEmpty(familyUser: LocalAuthUser) {
+        if (accountsFlow.value.none { it.userId == familyUser.uid }) {
+            val familyAccounts = listOf(
+                FinancialAccount(
+                    id = "${familyUser.uid}_sbi_savings_6789",
+                    userId = familyUser.uid,
+                    name = "SBI Savings A/c",
+                    bankName = "State Bank of India",
+                    accountType = "BANK",
+                    lastFourDigits = "6789",
+                    balance = 109761.0,
+                    creditLimit = 0.0,
+                    isSharedVisible = true
+                ),
+                FinancialAccount(
+                    id = "${familyUser.uid}_hdfc_regalia_3344",
+                    userId = familyUser.uid,
+                    name = "HDFC Regalia Card",
+                    bankName = "HDFC Bank",
+                    accountType = "CREDIT_CARD",
+                    lastFourDigits = "3344",
+                    balance = 9260.0,
+                    creditLimit = 200000.0,
+                    isSharedVisible = true
+                ),
+                FinancialAccount(
+                    id = "${familyUser.uid}_cash_wallet_0000",
+                    userId = familyUser.uid,
+                    name = "Cash Pocket",
+                    bankName = "Cash",
+                    accountType = "CASH",
+                    lastFourDigits = "0000",
+                    balance = 3800.0,
+                    creditLimit = 0.0,
+                    isSharedVisible = true
+                )
+            )
+            val merged = accountsFlow.value + familyAccounts
+            accountsFlow.value = merged
+            saveAccounts(merged)
         }
     }
 
@@ -2072,7 +2392,7 @@ object LocalAccountDataStore {
         val existing = current[uid]
         if (existing != null) return existing
 
-        val defaultHid = if (uid == LocalAccountSessionManager.DEFAULT_TEST_UID) {
+        val defaultHid = if (LocalAccountSessionManager.isBuiltInTestUid(uid)) {
             LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID
         } else {
             ""
@@ -3163,7 +3483,7 @@ object LocalAccountDataStore {
                     .filter { it.email.equals(cleanEmail, ignoreCase = true) }
                     .forEach { add(it.uid) }
             }
-        }.filter { it != LocalAccountSessionManager.DEFAULT_TEST_UID }.toSet()
+        }.filter { !LocalAccountSessionManager.isBuiltInTestUid(it) }.toSet()
         if (targetUids.isEmpty()) return@synchronized
 
         // 1. Collect signatures of user's deleted expenses so we purge their local SMS raw cache entries too

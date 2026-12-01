@@ -1026,16 +1026,16 @@ class OneFamilyViewModel(
         combine(personalExpensesFlow, sharedExpensesFlow) { pe, se -> pe to se },
         combine(personalBudgetsFlow, sharedBudgetsFlow, accountsFlow) { pb, sb, acc -> Triple(pb, sb, acc) }
     ) { (profile, household, invites), (personalExp, sharedExp), (personalBud, sharedBud, accounts) ->
-        val isTestUser = currentUserId == com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_UID
+        val isTestUser = com.example.data.local.LocalAccountSessionManager.isBuiltInTestUid(currentUserId)
         CoreDataBundle(
             profile = profile,
             household = household,
             invites = invites.filter { currentUserId !in it.memberUids },
-            personalExpenses = if (isTestUser) personalExp else personalExp.filter { it.userId != com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_UID },
+            personalExpenses = if (isTestUser) personalExp else personalExp.filter { !com.example.data.local.LocalAccountSessionManager.isBuiltInTestUid(it.userId) },
             sharedExpenses = if (isTestUser) sharedExp else sharedExp.filter { it.householdId != com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID },
-            personalBudgets = if (isTestUser) personalBud else personalBud.filter { it.userId != com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_UID },
+            personalBudgets = if (isTestUser) personalBud else personalBud.filter { !com.example.data.local.LocalAccountSessionManager.isBuiltInTestUid(it.userId) },
             sharedBudgets = if (isTestUser) sharedBud else sharedBud.filter { it.householdId != com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID },
-            accounts = if (isTestUser) accounts else accounts.filter { it.userId != com.example.data.local.LocalAccountSessionManager.DEFAULT_TEST_UID }
+            accounts = if (isTestUser) accounts else accounts.filter { !com.example.data.local.LocalAccountSessionManager.isBuiltInTestUid(it.userId) }
         )
     }
 

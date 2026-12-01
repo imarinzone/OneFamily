@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -604,6 +605,67 @@ fun AuthScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 1-Tap Mock Family Member Login Ticket Stub (shares Test Family Home with Mock User)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    performHaptic()
+                                    errorMessage = null
+                                    usernameInput = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_USERNAME
+                                    passwordInput = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_PASSWORD
+                                    isCreateAccountMode = false
+                                    val res = LocalAccountSessionManager.signInWithUsernamePassword(
+                                        context = context,
+                                        rawUsername = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_USERNAME,
+                                        rawPassword = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_PASSWORD
+                                    )
+                                    res.onSuccess {
+                                        runCatching { Firebase.auth.signOut() }
+                                        onAuthSuccess()
+                                    }.onFailure { errorMessage = it.localizedMessage }
+                                }
+                                .testTag("quick_test_family_login_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SquircleIconBadge(
+                                        icon = Icons.Default.Groups,
+                                        tint = MaterialTheme.colorScheme.onTertiary,
+                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                        size = 34.dp,
+                                        iconSize = 18.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Login as Mock Family",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                                ) {
+                                    Text(
+                                        text = "family/pass",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
