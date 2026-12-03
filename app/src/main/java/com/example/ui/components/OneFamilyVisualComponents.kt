@@ -247,6 +247,8 @@ fun categoryIcon(category: String): ImageVector {
         lower.contains("health") || lower.contains("medical") || lower.contains("fitness") -> Icons.Default.MedicalServices
         lower.contains("entertain") -> Icons.Default.Movie
         lower.contains("invest") -> Icons.AutoMirrored.Filled.TrendingUp
+        lower.contains("self transfer") || lower.contains("self-transfer") || lower == "transfer" -> Icons.Default.SwapVert
+        lower.contains("refund") || lower.contains("reversal") -> Icons.Default.Refresh
         lower.contains("cashback") || lower.contains("cash back") -> Icons.Default.CardGiftcard
         lower == "income" -> Icons.Default.AccountBalanceWallet
         lower.contains("salary") || lower.contains("income") -> Icons.Default.Payments
@@ -3468,6 +3470,7 @@ fun ExpenseTransactionItemCard(
                         } else if (isIncome && onLinkRefund != null && (
                                 hasRefundSuggestion ||
                                     expense.category.equals("Cashback", ignoreCase = true) ||
+                                    expense.category.equals("Refund", ignoreCase = true) ||
                                     expense.title.contains("refund", ignoreCase = true) ||
                                     expense.title.contains("cashback", ignoreCase = true) ||
                                     expense.title.contains("reversal", ignoreCase = true)

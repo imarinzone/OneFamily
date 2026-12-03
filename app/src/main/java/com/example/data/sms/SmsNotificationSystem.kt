@@ -488,9 +488,9 @@ object TransactionNotificationHelper {
         )
 
         val quickCandidates = if (isIncome) {
-            listOf("Salary & Income", "Cashback")
+            listOf("Salary & Income", "Refund", "Cashback", "Self Transfer")
         } else {
-            listOf("Food & Dining", "Groceries", "Shopping", "Bills & Utilities", "Fuel & Travel")
+            listOf("Food & Dining", "Groceries", "Shopping", "Bills & Utilities", "Fuel & Travel", "Self Transfer")
         }
         val quickCategories = quickCandidates
             .filterNot { it.equals(cleanCategory, ignoreCase = true) }

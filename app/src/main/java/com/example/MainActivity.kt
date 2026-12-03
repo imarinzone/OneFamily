@@ -1400,6 +1400,10 @@ fun OneFamilyMainShell(
             onConfirmLink = { primaryTx, duplicateTx ->
                 viewModel.linkDuplicateTransactions(primaryTx, duplicateTx)
                 linkingDuplicateTransaction = null
+            },
+            onConfirmLinkRefund = { refundTx, originalExpense ->
+                viewModel.linkRefundToExpense(refundTx, originalExpense)
+                linkingDuplicateTransaction = null
             }
         )
     }

@@ -110,6 +110,8 @@ fun categoryAccentColorArgb(category: String): Int {
         lower.contains("health") || lower.contains("medical") || lower.contains("fitness") -> 0xFF10B981.toInt()
         lower.contains("entertain") -> 0xFFF97316.toInt()
         lower.contains("invest") -> 0xFF2563EB.toInt()
+        lower.contains("self transfer") || lower.contains("self-transfer") || lower == "transfer" -> 0xFF6366F1.toInt()
+        lower.contains("refund") || lower.contains("reversal") -> 0xFF06B6D4.toInt()
         lower.contains("cashback") || lower.contains("cash back") -> 0xFF0D9488.toInt()
         lower == "income" -> 0xFF10B981.toInt()
         lower.contains("salary") || lower.contains("income") -> 0xFF16A34A.toInt()

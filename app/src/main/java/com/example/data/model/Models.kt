@@ -424,7 +424,8 @@ data class BillReminder(
 object ExpenseCategories {
     val INCOME_CATEGORIES = listOf(
         "Salary & Income",
-        "Cashback"
+        "Cashback",
+        "Refund"
     )
 
     val EXPENSE_ONLY = listOf(
@@ -437,6 +438,7 @@ object ExpenseCategories {
         "Health & Fitness",
         "Entertainment",
         "Investments",
+        "Self Transfer",
         "Unknown"
     )
 
@@ -450,14 +452,21 @@ object ExpenseCategories {
         "Health & Fitness",
         "Entertainment",
         "Investments",
+        "Self Transfer",
         "Salary & Income",
         "Cashback",
+        "Refund",
         "Unknown"
     )
 
     fun isIncomeCategory(category: String): Boolean {
         val norm = normalizeCategory(category)
         return INCOME_CATEGORIES.any { it.equals(norm, ignoreCase = true) }
+    }
+
+    fun isSelfTransferCategory(category: String): Boolean {
+        val norm = normalizeCategory(category)
+        return norm.equals("Self Transfer", ignoreCase = true)
     }
 
     /**
@@ -470,8 +479,10 @@ object ExpenseCategories {
         if (cleaned.isBlank()) return "Unknown"
         return when (cleaned.lowercase()) {
             "general", "unknown", "uncategorized", "other", "misc", "miscellaneous" -> "Unknown"
-            "salary", "salary & income", "payroll", "income", "other income", "interest", "dividend", "refund" -> "Salary & Income"
+            "salary", "salary & income", "payroll", "income", "other income", "interest", "dividend" -> "Salary & Income"
             "cashback", "cash back", "reward", "rewards" -> "Cashback"
+            "refund", "refunded", "return", "return credit", "reversal", "chargeback" -> "Refund"
+            "self transfer", "self-transfer", "self trf", "own account", "own account transfer", "internal transfer" -> "Self Transfer"
             "utilities", "bills", "bills & utilities" -> "Bills & Utilities"
             "transportation", "transport", "fuel", "travel", "fuel & travel" -> "Fuel & Travel"
             "health & medical", "medical", "health", "fitness", "health & fitness" -> "Health & Fitness"

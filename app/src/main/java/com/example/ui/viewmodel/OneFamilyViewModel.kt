@@ -1417,7 +1417,7 @@ class OneFamilyViewModel(
             .distinctBy { it.lowercase() }
 
         val categoriesInPlay = (
-            ExpenseCategories.EXPENSE_ONLY +
+            ExpenseCategories.EXPENSE_ONLY.filterNot { ExpenseCategories.isSelfTransferCategory(it) } +
                 filter.customCategories.map { ExpenseCategories.normalizeCategory(it) } +
                 activeBudgets.map { ExpenseCategories.normalizeCategory(it.category) } +
                 periodExpensesOnly.map { ExpenseCategories.normalizeCategory(it.category) }
@@ -2729,6 +2729,13 @@ class OneFamilyViewModel(
         if (primaryTx.id == duplicateTx.id) return
         viewModelScope.launch {
             repository.linkDuplicateTransaction(primaryTx, duplicateTx)
+                .onSuccess {
+                    _lastUndoableAction.value = UndoableSwipeAction.LinkedDuplicateTransaction(
+                        originalPrimary = primaryTx,
+                        deletedDuplicate = duplicateTx
+                    )
+                    _statusBanner.value = "Merged duplicate '${duplicateTx.title}' into '${primaryTx.title}' — counted once in budget."
+                }
                 .onFailure { err ->
                     _errorMessage.value = err.localizedMessage ?: "Could not link duplicate transaction."
                 }
@@ -2948,13 +2955,16 @@ class OneFamilyViewModel(
                 householdId = expense.householdId,
                 newCategory = normalizedNew
             ).onSuccess {
+                val isSelfTransfer = ExpenseCategories.isSelfTransferCategory(normalizedNew)
                 if (!oldNormalized.equals(normalizedNew, ignoreCase = true)) {
                     val rule = LocalAccountSessionManager.learnCategoryRule(
                         context = repository.getAppContext(),
                         rawTitle = expense.title,
                         category = normalizedNew
                     )
-                    if (rule != null) {
+                    if (isSelfTransfer) {
+                        _statusBanner.value = "Categorized as Self Transfer & excluded from budget."
+                    } else if (rule != null) {
                         _statusBanner.value = "Learned: ${rule.displayName} → $normalizedNew"
                     }
                     maybePromptOlderMerchantCategoryUpdate(
@@ -2962,6 +2972,8 @@ class OneFamilyViewModel(
                         merchantTitle = expense.title,
                         newCategory = normalizedNew
                     )
+                } else if (isSelfTransfer) {
+                    _statusBanner.value = "Self Transfer excluded from budget."
                 }
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "Could not update category."

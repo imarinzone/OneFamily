@@ -1301,6 +1301,7 @@ class OneFamilyRepository(
     ): Result<Unit> = runCatching {
         val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(newCategory)
         val isIncomeCategory = com.example.data.model.ExpenseCategories.isIncomeCategory(normalizedCat)
+        val isSelfTransfer = com.example.data.model.ExpenseCategories.isSelfTransferCategory(normalizedCat)
         if (isLocalMode() || householdId.startsWith("local_")) {
             LocalAccountDataStore.updateExpenseCategoryById(expenseId, normalizedCat)
             return@runCatching
@@ -1317,6 +1318,7 @@ class OneFamilyRepository(
             val payload = buildMap<String, Any> {
                 put("category", normalizedCat)
                 if (isIncomeCategory) put("type", "INCOME")
+                if (isSelfTransfer) put("isExcludedFromExpense", true)
                 put("updatedAt", FieldValue.serverTimestamp())
             }
             docRef.update(payload).await()
@@ -1426,6 +1428,7 @@ class OneFamilyRepository(
         if (expenses.isEmpty()) return@runCatching 0
         val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(newCategory)
         val isIncomeCategory = com.example.data.model.ExpenseCategories.isIncomeCategory(normalizedCat)
+        val isSelfTransfer = com.example.data.model.ExpenseCategories.isSelfTransferCategory(normalizedCat)
         if (isLocalMode(expenses.firstOrNull()?.userId)) {
             return@runCatching LocalAccountDataStore.batchUpdateExpenseCategories(
                 expenseIds = expenses.map { it.id }.toSet(),
@@ -1452,6 +1455,7 @@ class OneFamilyRepository(
                     val updatePayload = buildMap<String, Any> {
                         put("category", normalizedCat)
                         if (isIncomeCategory) put("type", "INCOME")
+                        if (isSelfTransfer) put("isExcludedFromExpense", true)
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
                     batch.update(docRef, updatePayload)
@@ -1735,6 +1739,15 @@ class OneFamilyRepository(
         val newRefundedAmount = (originalExpense.refundedAmount + refundTx.amount)
             .coerceIn(0.0, originalExpense.amount)
         val newLinkedIds = (originalExpense.linkedRefundIds + refundTx.id).distinct().take(20)
+        val normalizedRefundCat = com.example.data.model.ExpenseCategories.normalizeCategory(refundTx.category)
+        val resolvedRefundCategory = if (
+            normalizedRefundCat.equals("Unknown", ignoreCase = true) ||
+            normalizedRefundCat.equals("Salary & Income", ignoreCase = true)
+        ) {
+            "Refund"
+        } else {
+            refundTx.category
+        }
 
         try {
             val batch = db.batch()
@@ -1748,11 +1761,14 @@ class OneFamilyRepository(
             )
             batch.update(
                 refundRef,
-                mapOf(
-                    "refundOfTransactionId" to originalExpense.id.take(128),
-                    "isExcludedFromExpense" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                buildMap<String, Any> {
+                    put("refundOfTransactionId", originalExpense.id.take(128))
+                    put("isExcludedFromExpense", true)
+                    if (resolvedRefundCategory != refundTx.category) {
+                        put("category", resolvedRefundCategory)
+                    }
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
             )
             batch.commit().await()
         } catch (e: CancellationException) {
@@ -1768,6 +1784,7 @@ class OneFamilyRepository(
             updatedAt = com.google.firebase.Timestamp.now()
         )
         val updatedRefund = refundTx.copy(
+            category = resolvedRefundCategory,
             refundOfTransactionId = originalExpense.id,
             isExcludedFromExpense = true,
             updatedAt = com.google.firebase.Timestamp.now()

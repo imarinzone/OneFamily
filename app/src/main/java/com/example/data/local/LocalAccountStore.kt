@@ -2932,11 +2932,13 @@ object LocalAccountDataStore {
     fun updateExpenseCategoryById(expenseId: String, newCategory: String) = synchronized(storeLock) {
         val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(newCategory)
         val isIncomeCategory = com.example.data.model.ExpenseCategories.isIncomeCategory(normalizedCat)
+        val isSelfTransfer = com.example.data.model.ExpenseCategories.isSelfTransferCategory(normalizedCat)
         val updatedList = expensesFlow.value.map { tx ->
             if (tx.id == expenseId) {
                 tx.copy(
                     category = normalizedCat,
                     type = if (isIncomeCategory) "INCOME" else tx.type,
+                    isExcludedFromExpense = if (isSelfTransfer) true else tx.isExcludedFromExpense,
                     updatedAt = Timestamp.now()
                 )
             } else {
@@ -2951,6 +2953,7 @@ object LocalAccountDataStore {
         if (expenseIds.isEmpty()) return 0
         val normalizedCat = com.example.data.model.ExpenseCategories.normalizeCategory(newCategory)
         val isIncomeCategory = com.example.data.model.ExpenseCategories.isIncomeCategory(normalizedCat)
+        val isSelfTransfer = com.example.data.model.ExpenseCategories.isSelfTransferCategory(normalizedCat)
         var updatedCount = 0
         val updatedList = expensesFlow.value.map { tx ->
             if (tx.id in expenseIds) {
@@ -2958,6 +2961,7 @@ object LocalAccountDataStore {
                 tx.copy(
                     category = normalizedCat,
                     type = if (isIncomeCategory) "INCOME" else tx.type,
+                    isExcludedFromExpense = if (isSelfTransfer) true else tx.isExcludedFromExpense,
                     updatedAt = Timestamp.now()
                 )
             } else {
@@ -3086,7 +3090,17 @@ object LocalAccountDataStore {
             linkedRefundIds = newLinkedIds,
             updatedAt = Timestamp.now()
         )
+        val normalizedRefundCat = com.example.data.model.ExpenseCategories.normalizeCategory(latestRefund.category)
+        val resolvedRefundCategory = if (
+            normalizedRefundCat.equals("Unknown", ignoreCase = true) ||
+            normalizedRefundCat.equals("Salary & Income", ignoreCase = true)
+        ) {
+            "Refund"
+        } else {
+            latestRefund.category
+        }
         val updatedRefund = latestRefund.copy(
+            category = resolvedRefundCategory,
             refundOfTransactionId = latestOriginal.id,
             isExcludedFromExpense = true,
             updatedAt = Timestamp.now()

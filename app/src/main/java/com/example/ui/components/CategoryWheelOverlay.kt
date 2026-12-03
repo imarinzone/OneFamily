@@ -142,13 +142,13 @@ class CategoryWheelController(
             .distinctBy { it.lowercase() }
             .filter { cat ->
                 if (isIncomeTx) {
-                    ExpenseCategories.isIncomeCategory(cat)
+                    ExpenseCategories.isIncomeCategory(cat) || ExpenseCategories.isSelfTransferCategory(cat)
                 } else {
                     !ExpenseCategories.isIncomeCategory(cat)
                 }
             }
             .ifEmpty {
-                if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES else ExpenseCategories.EXPENSE_ONLY
+                if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES + "Self Transfer" else ExpenseCategories.EXPENSE_ONLY
             }
 
         val normCurrent = ExpenseCategories.normalizeCategory(transaction.category)
@@ -587,13 +587,13 @@ fun NotificationQuickCategoryWheelOverlay(
             .distinctBy { it.lowercase() }
             .filter { cat ->
                 if (isIncomeTx) {
-                    ExpenseCategories.isIncomeCategory(cat)
+                    ExpenseCategories.isIncomeCategory(cat) || ExpenseCategories.isSelfTransferCategory(cat)
                 } else {
                     !ExpenseCategories.isIncomeCategory(cat)
                 }
             }
             .ifEmpty {
-                if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES else ExpenseCategories.EXPENSE_ONLY
+                if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES + "Self Transfer" else ExpenseCategories.EXPENSE_ONLY
             }
     }
     val initialIndex = remember(categories, initialCategory) {

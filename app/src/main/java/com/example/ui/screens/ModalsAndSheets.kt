@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
@@ -550,8 +551,10 @@ private fun InteractiveReceiptSheet(
         allCats.filter { !ExpenseCategories.isIncomeCategory(it) }
     }
     val incomeCategories = remember(allCats) {
-        allCats.filter { ExpenseCategories.isIncomeCategory(it) }.ifEmpty {
-            ExpenseCategories.INCOME_CATEGORIES
+        allCats.filter {
+            ExpenseCategories.isIncomeCategory(it) || ExpenseCategories.isSelfTransferCategory(it)
+        }.ifEmpty {
+            ExpenseCategories.INCOME_CATEGORIES + "Self Transfer"
         }
     }
 
@@ -848,7 +851,11 @@ private fun InteractiveReceiptSheet(
                                             performHaptic()
                                             userEditedCategory = true
                                             category = cat
-                                            if (ExpenseCategories.isIncomeCategory(cat)) {
+                                            if (ExpenseCategories.isSelfTransferCategory(cat)) {
+                                                if (!userEditedExcluded) {
+                                                    isExcludedFromExpense = true
+                                                }
+                                            } else if (ExpenseCategories.isIncomeCategory(cat)) {
                                                 type = "INCOME"
                                             } else {
                                                 type = "EXPENSE"
@@ -1146,7 +1153,7 @@ private fun InteractiveReceiptSheet(
                                     onClick = {
                                         performHaptic()
                                         type = "INCOME"
-                                        if (!ExpenseCategories.isIncomeCategory(category)) {
+                                        if (!ExpenseCategories.isIncomeCategory(category) && !ExpenseCategories.isSelfTransferCategory(category)) {
                                             category = incomeCategories.firstOrNull() ?: "Salary & Income"
                                         }
                                     },
@@ -2338,12 +2345,12 @@ fun QuickCategoryPickerDialog(
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
         val filtered = if (isIncomeTx) {
-            raw.filter { ExpenseCategories.isIncomeCategory(it) }
+            raw.filter { ExpenseCategories.isIncomeCategory(it) || ExpenseCategories.isSelfTransferCategory(it) }
         } else {
             raw.filter { !ExpenseCategories.isIncomeCategory(it) }
         }
         filtered.ifEmpty {
-            if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES else ExpenseCategories.EXPENSE_ONLY
+            if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES + "Self Transfer" else ExpenseCategories.EXPENSE_ONLY
         }
     }
 
@@ -5018,7 +5025,8 @@ internal fun rankDuplicateOrRefundCandidates(
  * Link Duplicate / Refund SMS & Transaction Dialog (`LinkDuplicateTransactionDialog`):
  * - Displays BOTH full untruncated Original SMS and Selected Target SMS on top in monospace receipt font.
  * - Prioritizes: (1) Latest same-merchant tx, (2) Same denomination amount from same merchant, (3) All recent txs.
- * - Candidate rows below show ONLY Merchant, DateTime, Account, and Amount in a connected M3 card stack.
+ * - Automatically determines whether the selected pair is a **Refund** (1 Expense + 1 Income/Credit) or a
+ *   **Duplicate** (same polarity) and shows a live Budget Impact preview before confirming.
  */
 @Composable
 fun LinkDuplicateTransactionDialog(
@@ -5026,12 +5034,20 @@ fun LinkDuplicateTransactionDialog(
     allTransactions: List<ExpenseTransaction>,
     currencySymbol: String,
     onDismiss: () -> Unit,
-    onConfirmLink: (primaryTx: ExpenseTransaction, duplicateTx: ExpenseTransaction) -> Unit
+    onConfirmLink: (primaryTx: ExpenseTransaction, duplicateTx: ExpenseTransaction) -> Unit,
+    onConfirmLinkRefund: (refundTx: ExpenseTransaction, originalExpense: ExpenseTransaction) -> Unit = { _, _ -> }
 ) {
     val dimens = LocalAppDimens.current
     val performHaptic = rememberAppHapticPerformer()
     var searchQuery by remember { mutableStateOf("") }
     var showAllRecent by remember { mutableStateOf(false) }
+
+    fun isIncomeEntry(tx: ExpenseTransaction): Boolean =
+        tx.type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(tx.category)
+
+    val sourceIsIncome = remember(sourceTransaction.id, sourceTransaction.type, sourceTransaction.category) {
+        isIncomeEntry(sourceTransaction)
+    }
 
     val candidates = remember(sourceTransaction.id, allTransactions, searchQuery) {
         val others = allTransactions.filter { it.id != sourceTransaction.id }
@@ -5042,6 +5058,7 @@ fun LinkDuplicateTransactionDialog(
             others.filter { tx ->
                 tx.title.contains(q, ignoreCase = true) ||
                     tx.accountName.contains(q, ignoreCase = true) ||
+                    tx.category.contains(q, ignoreCase = true) ||
                     tx.amount.toLong().toString().contains(q)
             }
         }
@@ -5057,6 +5074,26 @@ fun LinkDuplicateTransactionDialog(
     var keepTargetAsPrimary by remember { mutableStateOf(true) }
 
     val selectedTarget = candidates.firstOrNull { it.id == selectedTargetId }
+    val targetIsIncome = selectedTarget != null && isIncomeEntry(selectedTarget)
+    val isOppositeDirection = selectedTarget != null && (sourceIsIncome != targetIsIncome)
+    val detectedRefundTx = if (isOppositeDirection) {
+        if (sourceIsIncome) sourceTransaction else selectedTarget!!
+    } else {
+        null
+    }
+    val detectedExpenseTx = if (isOppositeDirection) {
+        if (sourceIsIncome) selectedTarget!! else sourceTransaction
+    } else {
+        null
+    }
+    val refundAlreadyLinked = detectedRefundTx != null && detectedExpenseTx != null && (
+        detectedRefundTx.isLinkedRefundCredit || detectedRefundTx.id in detectedExpenseTx.linkedRefundIds
+    )
+    val canLinkAsRefund = isOppositeDirection && !refundAlreadyLinked
+    var linkAsRefund by remember(selectedTargetId, canLinkAsRefund) {
+        mutableStateOf(canLinkAsRefund)
+    }
+
     val sourceSmsRecords = remember(
         sourceTransaction.id,
         sourceTransaction.smsSignature,
@@ -5113,9 +5150,9 @@ fun LinkDuplicateTransactionDialog(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 SquircleIconBadge(
-                                    icon = Icons.Default.Link,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                                    icon = if (linkAsRefund) Icons.Default.Refresh else Icons.Default.Link,
+                                    tint = if (linkAsRefund) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
+                                    containerColor = if (linkAsRefund) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
@@ -5125,7 +5162,7 @@ fun LinkDuplicateTransactionDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Same merchant latest, matching amount, then recent",
+                                        text = "Auto-detects duplicate vs refund & adjusts budget",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -5289,7 +5326,7 @@ fun LinkDuplicateTransactionDialog(
                             }
                         }
 
-                        // Concise Original Transaction Summary (Merchant, DateTime, Account, Amount ONLY)
+                        // Concise Original Transaction Summary
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
@@ -5301,12 +5338,23 @@ fun LinkDuplicateTransactionDialog(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    text = "Original Transaction",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (sourceIsIncome) "Original Credit / Income" else "Original Expense",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (sourceIsIncome) BudgetSafeGreen else MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = ExpenseCategories.normalizeCategory(sourceTransaction.category),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -5322,10 +5370,10 @@ fun LinkDuplicateTransactionDialog(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = formatCurrency(sourceTransaction.amount, currencySymbol),
+                                        text = "${if (sourceIsIncome) "+" else "-"}${formatCurrency(sourceTransaction.amount, currencySymbol)}",
                                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = ReceiptMonoFontFamily),
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = if (sourceIsIncome) BudgetSafeGreen else MaterialTheme.colorScheme.primary
                                     )
                                 }
                                 Text(
@@ -5382,6 +5430,9 @@ fun LinkDuplicateTransactionDialog(
                             ) {
                                 visibleCandidates.forEachIndexed { idx, candidate ->
                                     val isSelected = candidate.id == selectedTargetId
+                                    val candIsIncome = isIncomeEntry(candidate)
+                                    val isRefundMatch = candIsIncome != sourceIsIncome
+                                    val isExactAmountMatch = kotlin.math.abs(candidate.amount - sourceTransaction.amount) < 0.01
                                     val stackShape = groupedCardShape(index = idx, count = visibleCandidates.size, outerCorner = 20.dp, innerCorner = 6.dp)
 
                                     Surface(
@@ -5412,14 +5463,50 @@ fun LinkDuplicateTransactionDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = candidate.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = candidate.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    val badgeLabel = when {
+                                                        isRefundMatch -> "Refund"
+                                                        isExactAmountMatch -> "Duplicate"
+                                                        else -> null
+                                                    }
+                                                    if (badgeLabel != null) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(50),
+                                                            color = if (isRefundMatch) {
+                                                                MaterialTheme.colorScheme.tertiaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.primaryContainer
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                text = badgeLabel,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isRefundMatch) {
+                                                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                                },
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                                 Text(
                                                     text = "${formatExactDateTime(candidate.transactionDateMillis)} • ${candidate.accountName.ifBlank { "Account" }}",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -5430,10 +5517,14 @@ fun LinkDuplicateTransactionDialog(
                                             }
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
-                                                text = formatCurrency(candidate.amount, currencySymbol),
+                                                text = "${if (candIsIncome) "+" else "-"}${formatCurrency(candidate.amount, currencySymbol)}",
                                                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = ReceiptMonoFontFamily),
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                color = when {
+                                                    candIsIncome -> BudgetSafeGreen
+                                                    isSelected -> MaterialTheme.colorScheme.primary
+                                                    else -> MaterialTheme.colorScheme.onSurface
+                                                }
                                             )
                                         }
                                     }
@@ -5455,24 +5546,205 @@ fun LinkDuplicateTransactionDialog(
                                 }
                             }
 
+                            // Auto-Detected Link Type Selector + Budget Impact Preview
                             if (selectedTarget != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (linkAsRefund) {
+                                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (linkAsRefund) {
+                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("link_budget_impact_card")
                                 ) {
-                                    Text(
-                                        text = "Keep '${selectedTarget.title}' as Primary Receipt",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    M3CheckmarkSwitch(
-                                        checked = keepTargetAsPrimary,
-                                        onCheckedChange = { keepTargetAsPrimary = it },
-                                        modifier = Modifier.testTag("keep_target_primary_switch")
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Link Type & Budget Impact",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (linkAsRefund) {
+                                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                }
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = if (canLinkAsRefund) {
+                                                    MaterialTheme.colorScheme.tertiaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (canLinkAsRefund) "Auto: Refund" else "Auto: Duplicate",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (canLinkAsRefund) {
+                                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+
+                                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                            SegmentedButton(
+                                                selected = !linkAsRefund,
+                                                onClick = {
+                                                    performHaptic()
+                                                    linkAsRefund = false
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                                icon = {
+                                                    SegmentedButtonDefaults.Icon(active = !linkAsRefund) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Link,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("link_mode_duplicate_chip")
+                                            ) {
+                                                Text(
+                                                    text = "Duplicate",
+                                                    fontWeight = if (!linkAsRefund) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
+                                            SegmentedButton(
+                                                selected = linkAsRefund,
+                                                enabled = canLinkAsRefund,
+                                                onClick = {
+                                                    if (canLinkAsRefund) {
+                                                        performHaptic()
+                                                        linkAsRefund = true
+                                                    }
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                                icon = {
+                                                    SegmentedButtonDefaults.Icon(active = linkAsRefund) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Refresh,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("link_mode_refund_chip")
+                                            ) {
+                                                Text(
+                                                    text = "Refund",
+                                                    fontWeight = if (linkAsRefund) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
+                                        }
+
+                                        if (linkAsRefund && detectedRefundTx != null && detectedExpenseTx != null) {
+                                            val currentEffectiveSpend = detectedExpenseTx.effectiveExpenseAmount()
+                                            val projectedNetSpend = (currentEffectiveSpend - detectedRefundTx.amount).coerceAtLeast(0.0)
+                                            val budgetOffset = (currentEffectiveSpend - projectedNetSpend).coerceAtLeast(0.0)
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    text = "Original Spend: ${detectedExpenseTx.title} (-${formatCurrency(currentEffectiveSpend, currencySymbol)})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "Refund Credit: ${detectedRefundTx.title} (+${formatCurrency(detectedRefundTx.amount, currencySymbol)})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = BudgetSafeGreen
+                                                )
+                                                val impactText = if (projectedNetSpend <= 0.01) {
+                                                    "Budget impact: Full refund — spend is offset to ${formatCurrency(0.0, currencySymbol)} in budget. Credit is tagged as Refund & excluded from income."
+                                                } else {
+                                                    "Budget impact: Spend reduced by ${formatCurrency(budgetOffset, currencySymbol)} (Net budget spend: ${formatCurrency(projectedNetSpend, currencySymbol)}). Credit is tagged as Refund & excluded from income."
+                                                }
+                                                Text(
+                                                    text = impactText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        } else {
+                                            val primaryPreview = if (keepTargetAsPrimary) selectedTarget else sourceTransaction
+                                            val duplicatePreview = if (keepTargetAsPrimary) sourceTransaction else selectedTarget
+                                            val primaryIsIncomePreview = isIncomeEntry(primaryPreview)
+
+                                            if (refundAlreadyLinked) {
+                                                Text(
+                                                    text = "Note: This refund credit is already linked to that expense.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            } else if (!isOppositeDirection) {
+                                                Text(
+                                                    text = "Both transactions are ${if (sourceIsIncome) "Income/Credits" else "Expenses"} — detected as a duplicate entry.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            val dupImpactText = when {
+                                                primaryPreview.isExcludedFromExpense ->
+                                                    "Budget impact: Duplicate removed. Primary entry is excluded from budget, so totals remain unchanged."
+                                                primaryIsIncomePreview ->
+                                                    "Budget impact: Merges duplicate credit so income counts ${formatCurrency(primaryPreview.amount, currencySymbol)} once instead of twice."
+                                                else ->
+                                                    "Budget impact: Removes duplicate entry so budget counts ${formatCurrency(primaryPreview.effectiveExpenseAmount(), currencySymbol)} once (prevents double-counting ${formatCurrency(duplicatePreview.effectiveExpenseAmount(), currencySymbol)})."
+                                            }
+                                            Text(
+                                                text = dupImpactText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Keep '${selectedTarget.title}' as Primary Receipt",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                M3CheckmarkSwitch(
+                                                    checked = keepTargetAsPrimary,
+                                                    onCheckedChange = { keepTargetAsPrimary = it },
+                                                    modifier = Modifier.testTag("keep_target_primary_switch")
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5492,7 +5764,9 @@ fun LinkDuplicateTransactionDialog(
                                 onClick = {
                                     val target = selectedTarget ?: return@Button
                                     performHaptic()
-                                    if (keepTargetAsPrimary) {
+                                    if (linkAsRefund && detectedRefundTx != null && detectedExpenseTx != null) {
+                                        onConfirmLinkRefund(detectedRefundTx, detectedExpenseTx)
+                                    } else if (keepTargetAsPrimary) {
                                         onConfirmLink(target, sourceTransaction)
                                     } else {
                                         onConfirmLink(sourceTransaction, target)
@@ -5503,12 +5777,12 @@ fun LinkDuplicateTransactionDialog(
                                 modifier = Modifier.testTag("confirm_link_duplicate_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Link,
+                                    imageVector = if (linkAsRefund) Icons.Default.Refresh else Icons.Default.Link,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Link & Merge Duplicate")
+                                Text(if (linkAsRefund) "Link as Refund" else "Link & Merge Duplicate")
                             }
                         }
                     }
