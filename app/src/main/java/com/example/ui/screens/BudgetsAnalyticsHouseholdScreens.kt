@@ -2901,11 +2901,15 @@ fun HouseholdTabScreen(
     onUpdatePreferredCurrency: (String) -> Unit = {},
     onAddAccountClick: () -> Unit = {},
     onScanSmsClick: () -> Unit = {},
+    onForceFullSmsResyncClick: () -> Unit = onScanSmsClick,
+    onOpenTestSmsParserClick: () -> Unit = {},
+    smsSyncProgress: com.example.ui.viewmodel.SmsSyncProgressState = com.example.ui.viewmodel.SmsSyncProgressState(),
     smsSyncPeriodOption: SmsSyncPeriodOption = SmsSyncPeriodOption.ALL_TIME,
     smsSyncCustomRange: Pair<Long, Long>? = null,
     onSelectSmsSyncPeriod: (SmsSyncPeriodOption) -> Unit = {},
     onSelectSmsSyncCustomRange: (Long, Long) -> Unit = { _, _ -> },
     onExportCsvClick: () -> Unit = {},
+    onSettingsBackupClick: () -> Unit = {},
     onSendTestFcmAlertClick: () -> Unit = {},
     onRunStabilityCheckClick: () -> Unit = {},
     onSignOutClick: () -> Unit = {},
@@ -3100,10 +3104,13 @@ fun HouseholdTabScreen(
             SettingsCategory.SMS_SYNC -> SmsSyncSettingsPage(
                 smsSyncPeriodOption = smsSyncPeriodOption,
                 smsSyncCustomRange = smsSyncCustomRange,
+                smsSyncProgress = smsSyncProgress,
                 onSelectSmsSyncPeriod = onSelectSmsSyncPeriod,
                 onSelectSmsSyncCustomRange = onSelectSmsSyncCustomRange,
                 onOpenCustomRangePicker = { showSmsCustomRangePicker = true },
                 onScanSmsClick = onScanSmsClick,
+                onForceFullResyncClick = onForceFullSmsResyncClick,
+                onOpenTestSmsParserClick = onOpenTestSmsParserClick,
                 onBackClick = { selectedCategory = null }
             )
 
@@ -3118,6 +3125,7 @@ fun HouseholdTabScreen(
                 onAddCustomExcludeKeyword = onAddCustomExcludeKeyword,
                 onRemoveCustomExcludeKeyword = onRemoveCustomExcludeKeyword,
                 onClearDismissedRefunds = onClearDismissedRefunds,
+                onSettingsBackupClick = onSettingsBackupClick,
                 onBackClick = { selectedCategory = null }
             )
 
@@ -3125,6 +3133,7 @@ fun HouseholdTabScreen(
                 currency = currency,
                 onUpdatePreferredCurrency = onUpdatePreferredCurrency,
                 onExportCsvClick = onExportCsvClick,
+                onSettingsBackupClick = onSettingsBackupClick,
                 onBackClick = { selectedCategory = null }
             )
 

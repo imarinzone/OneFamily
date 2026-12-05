@@ -965,8 +965,9 @@ class OneFamilyRepository(
                     val rawSig = cand.id.removePrefix("sms_")
                     val normBody = com.example.data.sms.SmsInboxReader.normalizeSmsBody(cand.parsed.smsBody)
                     val txTypeStr = if (cand.parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
+                    val refPart = cand.parsed.reference.orEmpty().trim().uppercase(java.util.Locale.US)
                     val bodyIdentityKey = if (normBody.length >= 15) {
-                        "$txTypeStr|${String.format(java.util.Locale.US, "%.2f", cand.parsed.amount.toDouble())}|$normBody"
+                        "$txTypeStr|${String.format(java.util.Locale.US, "%.2f", cand.parsed.amount.toDouble())}|$refPart|$normBody"
                     } else {
                         ""
                     }
@@ -2703,5 +2704,9 @@ class OneFamilyRepository(
         private val scrubbedLegacyAutoParsedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         private val firestoreAccountTimestampMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private val firestoreAccountBalanceTimestampMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        fun clearInFlightSmsSignatures() {
+            inFlightSignatures.clear()
+        }
     }
 }

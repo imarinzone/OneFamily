@@ -364,6 +364,32 @@ object LocalAccountSessionManager {
         if (context != null) saveLearnedMerchantRules(context, nextList)
     }
 
+    fun importLearnedMerchantRules(
+        context: Context,
+        importedRules: List<LearnedMerchantRule>,
+        replaceExisting: Boolean
+    ): Int {
+        ensureInitialized(context)
+        val cleanedImported = importedRules
+            .filter { it.merchantKey.trim().length >= 2 }
+            .distinctBy { it.merchantKey.trim().lowercase() }
+        val nextList = if (replaceExisting) {
+            cleanedImported
+        } else {
+            val byKey = LinkedHashMap<String, LearnedMerchantRule>()
+            _learnedMerchantRules.value.forEach { existing ->
+                byKey[existing.merchantKey.trim().lowercase()] = existing
+            }
+            cleanedImported.forEach { incoming ->
+                byKey[incoming.merchantKey.trim().lowercase()] = incoming
+            }
+            byKey.values.toList()
+        }.sortedByDescending { it.updatedAtMillis }
+        _learnedMerchantRules.value = nextList
+        saveLearnedMerchantRules(context, nextList)
+        return cleanedImported.size
+    }
+
     fun updateAutoLearningSettings(context: Context?, settings: AutoLearningSettings) {
         if (context != null) ensureInitialized(context)
         val normalized = settings.copy(
@@ -539,6 +565,30 @@ object LocalAccountSessionManager {
         saveBillReminders(context, updated)
     }
 
+    fun importBillReminders(
+        context: Context,
+        importedReminders: List<BillReminder>,
+        replaceExisting: Boolean
+    ): Int {
+        ensureInitialized(context)
+        val cleaned = importedReminders.filter { it.title.isNotBlank() }
+        val updated = if (replaceExisting) {
+            cleaned
+        } else {
+            val byKey = LinkedHashMap<String, BillReminder>()
+            _billReminders.value.forEach { r ->
+                byKey["${r.title.trim().lowercase()}_${r.dueDayOfMonth}"] = r
+            }
+            cleaned.forEach { r ->
+                byKey["${r.title.trim().lowercase()}_${r.dueDayOfMonth}"] = r
+            }
+            byKey.values.toList()
+        }.sortedBy { it.dueDayOfMonth }
+        _billReminders.value = updated
+        saveBillReminders(context, updated)
+        return cleaned.size
+    }
+
     private fun saveBillReminders(context: Context, items: List<BillReminder>) {
         val arr = JSONArray()
         items.forEach { item ->
@@ -695,6 +745,40 @@ object LocalAccountSessionManager {
             }
             editor.apply()
         }
+    }
+
+    fun importCustomCategoriesAndEmojis(
+        context: Context,
+        categories: List<String>,
+        emojis: Map<String, String>
+    ): Int {
+        ensureInitialized(context)
+        val mergedCategories = (_customCategories.value + categories)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { it.lowercase() }
+        val mergedEmojis = buildMap {
+            putAll(_customCategoryEmojis.value)
+            emojis.forEach { (k, v) ->
+                val cleanKey = k.trim().lowercase()
+                val cleanVal = extractFirstEmojiCluster(v)
+                if (cleanKey.isNotBlank() && cleanVal.isNotBlank()) {
+                    put(cleanKey, cleanVal)
+                }
+            }
+        }
+        _customCategories.value = mergedCategories
+        _customCategoryEmojis.value = mergedEmojis
+
+        val arr = JSONArray()
+        mergedCategories.forEach { arr.put(it) }
+        val obj = JSONObject()
+        mergedEmojis.forEach { (k, v) -> obj.put(k, v) }
+        prefs(context).edit()
+            .putString(KEY_CUSTOM_CATEGORIES, arr.toString())
+            .putString(KEY_CUSTOM_CATEGORY_EMOJIS, obj.toString())
+            .apply()
+        return categories.size
     }
 
     private fun decodeCustomCategories(raw: String?): List<String> = runCatching {
@@ -1027,6 +1111,15 @@ object LocalAccountSessionManager {
         prefs(context).edit()
             .putLong(KEY_CUSTOM_PRIMARY_COLOR_ARGB, normalizedArgb)
             .putString(KEY_PRIMARY_COLOR_OPTION, AppPrimaryColorOption.CUSTOM_COLOR.name)
+            .apply()
+    }
+
+    fun setCustomPrimaryColorValueOnly(context: Context, colorArgb: Long) {
+        ensureInitialized(context)
+        val normalizedArgb = colorArgb or 0xFF000000L
+        _customPrimaryColorArgb.value = normalizedArgb
+        prefs(context).edit()
+            .putLong(KEY_CUSTOM_PRIMARY_COLOR_ARGB, normalizedArgb)
             .apply()
     }
 
@@ -1652,7 +1745,8 @@ object LocalAccountDataStore {
                     com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
                 )
                 if (rawSmsText.length >= 15) {
-                    val fpKey = "${tx.userId}|${tx.type}|${String.format(java.util.Locale.US, "%.2f", tx.amount)}|$rawSmsText"
+                    val refPart = tx.referenceNumber.trim().uppercase(java.util.Locale.US)
+                    val fpKey = "${tx.userId}|${tx.type}|${String.format(java.util.Locale.US, "%.2f", tx.amount)}|$refPart|$rawSmsText"
                     val timestamps = seenSlidingBodyTimestamps[fpKey]
                     if (timestamps != null && timestamps.any { prevTs ->
                             kotlin.math.abs(tx.transactionDateMillis - prevTs) <= com.example.data.sms.SmsInboxReader.SLIDING_DEDUP_WINDOW_MS
@@ -2729,7 +2823,8 @@ object LocalAccountDataStore {
                     com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(existingTx.notes)
                 )
                 if (normBody.length >= 15) {
-                    val key = "${existingTx.type}|${String.format(java.util.Locale.US, "%.2f", existingTx.amount)}|$normBody"
+                    val refPart = existingTx.referenceNumber.trim().uppercase(java.util.Locale.US)
+                    val key = "${existingTx.type}|${String.format(java.util.Locale.US, "%.2f", existingTx.amount)}|$refPart|$normBody"
                     existingBodyTimestamps.getOrPut(key) { mutableListOf() }.add(existingTx.transactionDateMillis)
                 }
             }
@@ -2748,8 +2843,9 @@ object LocalAccountDataStore {
             )
             val normBody = com.example.data.sms.SmsInboxReader.normalizeSmsBody(candidate.parsed.smsBody)
             val txTypeStr = if (candidate.parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
+            val candRefPart = candidate.parsed.reference.orEmpty().trim().uppercase(java.util.Locale.US)
             val bodyKey = if (normBody.length >= 15) {
-                "$txTypeStr|${String.format(java.util.Locale.US, "%.2f", candidate.parsed.amount.toDouble())}|$normBody"
+                "$txTypeStr|${String.format(java.util.Locale.US, "%.2f", candidate.parsed.amount.toDouble())}|$candRefPart|$normBody"
             } else {
                 ""
             }

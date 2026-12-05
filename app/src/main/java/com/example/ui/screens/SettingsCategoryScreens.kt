@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -2034,10 +2035,13 @@ internal fun NotificationsSettingsPage(
 internal fun SmsSyncSettingsPage(
     smsSyncPeriodOption: SmsSyncPeriodOption,
     smsSyncCustomRange: Pair<Long, Long>?,
+    smsSyncProgress: com.example.ui.viewmodel.SmsSyncProgressState = com.example.ui.viewmodel.SmsSyncProgressState(),
     onSelectSmsSyncPeriod: (SmsSyncPeriodOption) -> Unit,
     onSelectSmsSyncCustomRange: ((Long, Long) -> Unit)? = null,
     onOpenCustomRangePicker: () -> Unit,
     onScanSmsClick: () -> Unit,
+    onForceFullResyncClick: () -> Unit = onScanSmsClick,
+    onOpenTestSmsParserClick: () -> Unit = {},
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -2135,9 +2139,10 @@ internal fun SmsSyncSettingsPage(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(dimens.cardPadding)
+                            .padding(dimens.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilledTonalButton(
+                        Button(
                             onClick = {
                                 performHaptic()
                                 onScanSmsClick()
@@ -2155,11 +2160,146 @@ internal fun SmsSyncSettingsPage(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Sync SMS Now",
+                                text = "Sync SMS Now (${smsSyncPeriodOption.shortLabel})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                performHaptic()
+                                onForceFullResyncClick()
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("force_full_sms_resync_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bolt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Force Full Re-Sync (All SMS)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Text(
+                            text = "Force Full Re-Sync resets pending sync locks and scans every inbox message across all dates without duplicating existing entries.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (smsSyncProgress.isCompleted && smsSyncProgress.totalSmsCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("last_sms_sync_breakdown_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Last Sync Summary (${smsSyncProgress.lastSyncedPeriodLabel.ifBlank { smsSyncPeriodOption.label }})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Scanned: ${smsSyncProgress.totalSmsCount}  •  New: ${smsSyncProgress.savedTransactionsCount}  •  Already in app: ${smsSyncProgress.alreadySyncedSkippedCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Balance alerts: ${smsSyncProgress.balanceAlertsCount}  •  Non-transaction / ignored: ${smsSyncProgress.unrecognizedSmsCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Test SMS Parser & Skip Debugger Card
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("settings_test_sms_parser_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SquircleIconBadge(
+                                icon = Icons.Default.BugReport,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentDescription = "Test SMS Parser"
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Test SMS Parser",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Paste an SMS or inspect your inbox to see if the bank parser failed or the app skipped it",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = {
+                                performHaptic()
+                                onOpenTestSmsParserClick()
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_test_sms_parser_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Open Test SMS Parser",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -2174,6 +2314,7 @@ internal fun CurrencyAndExportSettingsPage(
     currency: String,
     onUpdatePreferredCurrency: (String) -> Unit,
     onExportCsvClick: () -> Unit,
+    onSettingsBackupClick: () -> Unit = {},
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -2189,14 +2330,14 @@ internal fun CurrencyAndExportSettingsPage(
             contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // Card 1 of 2: Preferred Currency
+            // Card 1 of 3: Preferred Currency
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("family_currency_settings_card"),
-                    shape = groupedCardShape(index = 0, count = 2),
+                    shape = groupedCardShape(index = 0, count = 3),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -2322,14 +2463,14 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 2 of 2: Export Transactions (CSV)
+            // Card 2 of 3: Export Transactions (CSV)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("export_csv_settings_card"),
-                    shape = groupedCardShape(index = 1, count = 2),
+                    shape = groupedCardShape(index = 1, count = 3),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -2382,6 +2523,71 @@ internal fun CurrencyAndExportSettingsPage(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("CSV")
+                        }
+                    }
+                }
+            }
+
+            // Card 3 of 3: Transfer Settings & Rules (New Phone Setup)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
+                        .testTag("settings_rules_backup_card"),
+                    shape = groupedCardShape(index = 2, count = 3),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            SquircleIconBadge(
+                                icon = Icons.Default.PhoneAndroid,
+                                tint = MaterialTheme.colorScheme.primary,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentDescription = "Transfer Settings and Rules"
+                            )
+                            Column {
+                                Text(
+                                    text = "Settings & Rules Backup",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Export or import all settings & rules for another phone",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        FilledTonalButton(
+                            onClick = {
+                                performHaptic()
+                                onSettingsBackupClick()
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("settings_transfer_backup_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhoneAndroid,
+                                contentDescription = "Transfer Settings and Rules",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Backup")
                         }
                     }
                 }

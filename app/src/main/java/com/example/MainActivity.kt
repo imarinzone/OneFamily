@@ -411,6 +411,13 @@ fun OneFamilyMainShell(
     var showAddCustomCategoryDialog by rememberSaveable { mutableStateOf(false) }
     var showExportCsvDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCsvExport by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
+    var showSettingsBackupDialog by rememberSaveable { mutableStateOf(false) }
+    var showTestSmsParserDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingForceFullSmsResync by rememberSaveable { mutableStateOf(false) }
+    var pendingSettingsBackupExport by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var pendingImportedSettingsBackup by remember {
+        mutableStateOf<com.example.data.export.SettingsAndRulesBackupPayload?>(null)
+    }
     var editingCategoryBudget by remember { mutableStateOf<Pair<Boolean, CategorySpendProgress?>>(false to null) }
     var editingTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
     var quickCategoryTransaction by remember { mutableStateOf<ExpenseTransaction?>(null) }
@@ -435,6 +442,48 @@ fun OneFamilyMainShell(
                 )
             }.onFailure { err ->
                 viewModel.notifyCsvExportError(err.localizedMessage ?: "Failed to save CSV file.")
+            }
+        }
+    }
+
+    val createSettingsBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val payload = pendingSettingsBackupExport
+        pendingSettingsBackupExport = null
+        if (uri != null && payload != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload.first.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                } ?: error("Unable to open destination file stream.")
+            }.onSuccess {
+                viewModel.notifySettingsBackupResult(
+                    "Exported settings & ${payload.second} rules to JSON file."
+                )
+            }.onFailure { err ->
+                viewModel.notifySettingsBackupError(
+                    err.localizedMessage ?: "Failed to save settings backup file."
+                )
+            }
+        }
+    }
+
+    val openSettingsBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    it.readText()
+                } ?: error("Unable to read selected file.")
+                com.example.data.export.SettingsAndRulesBackupManager.decodeFromJson(rawText).getOrThrow()
+            }.onSuccess { decoded ->
+                pendingImportedSettingsBackup = decoded
+            }.onFailure { err ->
+                viewModel.notifySettingsBackupError(
+                    err.localizedMessage ?: "Selected file is not a valid settings & rules backup."
+                )
             }
         }
     }
@@ -504,8 +553,17 @@ fun OneFamilyMainShell(
         if (readSmsGranted) {
             smsPermissionWarning = null
             showSmsSyncScreen = true
-            viewModel.scanDeviceSmsInbox(context = context, silentIfEmpty = false, notifyNewest = true)
+            val runFullAllTime = pendingForceFullSmsResync
+            pendingForceFullSmsResync = false
+            viewModel.scanDeviceSmsInbox(
+                context = context,
+                silentIfEmpty = false,
+                notifyNewest = true,
+                overridePeriodOption = if (runFullAllTime) com.example.ui.viewmodel.SmsSyncPeriodOption.ALL_TIME else null,
+                forceRestart = true
+            )
         } else {
+            pendingForceFullSmsResync = false
             smsPermissionWarning =
                 "SMS permission was denied or restricted by Android. Tap Start SMS Sync Now to retry, or open App Settings -> Permissions -> SMS (on Android 13+, tap 3-dots in App Info -> Allow restricted settings)."
         }
@@ -590,9 +648,42 @@ fun OneFamilyMainShell(
 
     val triggerSmsSync = {
         smsSyncOpenedFromSettings = true
+        pendingForceFullSmsResync = false
         viewModel.resetSmsSyncProgress()
         showSmsSyncScreen = true
         startOrRequestSmsSync()
+    }
+
+    val triggerForceFullSmsSync = {
+        smsSyncOpenedFromSettings = true
+        viewModel.resetSmsSyncProgress()
+        showSmsSyncScreen = true
+        val hasReadSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        hasReadSmsPermission = hasReadSms
+        if (hasReadSms) {
+            smsPermissionWarning = null
+            pendingForceFullSmsResync = false
+            viewModel.scanDeviceSmsInbox(
+                context = context,
+                silentIfEmpty = false,
+                notifyNewest = true,
+                overridePeriodOption = com.example.ui.viewmodel.SmsSyncPeriodOption.ALL_TIME,
+                forceRestart = true
+            )
+        } else {
+            pendingForceFullSmsResync = true
+            val perms = buildList {
+                add(Manifest.permission.READ_SMS)
+                add(Manifest.permission.RECEIVE_SMS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            permissionsLauncher.launch(perms.toTypedArray())
+        }
     }
 
     val navigateToTab: (OneFamilyNavTab) -> Unit = { tab ->
@@ -1035,6 +1126,9 @@ fun OneFamilyMainShell(
                                             showAddAccountDialog = true
                                         },
                                         onScanSmsClick = triggerSmsSync,
+                                        onForceFullSmsResyncClick = triggerForceFullSmsSync,
+                                        onOpenTestSmsParserClick = { showTestSmsParserDialog = true },
+                                        smsSyncProgress = smsSyncProgress,
                                         smsSyncPeriodOption = smsSyncPeriodOption,
                                         smsSyncCustomRange = smsSyncCustomRange,
                                         onSelectSmsSyncPeriod = { viewModel.selectSmsSyncPeriod(it) },
@@ -1042,6 +1136,7 @@ fun OneFamilyMainShell(
                                             viewModel.selectSmsSyncCustomRange(startMs, endMs)
                                         },
                                         onExportCsvClick = { showExportCsvDialog = true },
+                                        onSettingsBackupClick = { showSettingsBackupDialog = true },
                                         onSendTestFcmAlertClick = {
                                             viewModel.sendTestFcmPushAlert(context)
                                         },
@@ -1525,6 +1620,101 @@ fun OneFamilyMainShell(
                 }.onFailure { err ->
                     viewModel.notifyCsvExportError(err.localizedMessage ?: "Unable to share CSV.")
                 }
+            }
+        )
+    }
+
+    if (showSettingsBackupDialog) {
+        val (_, backupPayload) = remember(
+            uiState.activeCurrencySymbol,
+            uiState.learnedMerchantRules,
+            uiState.autoLearningSettings,
+            smsSyncPeriodOption,
+            smsSyncCustomRange
+        ) {
+            viewModel.captureSettingsAndRulesBackup(context)
+        }
+        com.example.ui.screens.SettingsAndRulesBackupDialog(
+            previewPayload = backupPayload,
+            onDismiss = { showSettingsBackupDialog = false },
+            onSaveBackupToFile = {
+                val (freshJson, freshPayload) = viewModel.captureSettingsAndRulesBackup(context)
+                val suggestedName = com.example.data.export.SettingsAndRulesBackupManager.suggestBackupFileName()
+                pendingSettingsBackupExport = freshJson to freshPayload.learnedMerchantRules.size
+                showSettingsBackupDialog = false
+                runCatching {
+                    createSettingsBackupLauncher.launch(suggestedName)
+                }.onFailure { err ->
+                    pendingSettingsBackupExport = null
+                    viewModel.notifySettingsBackupError(
+                        err.localizedMessage ?: "Unable to open file picker."
+                    )
+                }
+            },
+            onShareBackup = {
+                val (freshJson, freshPayload) = viewModel.captureSettingsAndRulesBackup(context)
+                val suggestedName = com.example.data.export.SettingsAndRulesBackupManager.suggestBackupFileName()
+                showSettingsBackupDialog = false
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_SUBJECT, suggestedName)
+                        putExtra(Intent.EXTRA_TEXT, freshJson)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Share Settings & Rules Backup")
+                    )
+                    viewModel.notifySettingsBackupResult(
+                        "Shared settings & ${freshPayload.learnedMerchantRules.size} rules."
+                    )
+                }.onFailure { err ->
+                    viewModel.notifySettingsBackupError(
+                        err.localizedMessage ?: "Unable to share settings backup."
+                    )
+                }
+            },
+            onImportBackupFromFile = {
+                showSettingsBackupDialog = false
+                runCatching {
+                    openSettingsBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }.onFailure { err ->
+                    viewModel.notifySettingsBackupError(
+                        err.localizedMessage ?: "Unable to open file selector."
+                    )
+                }
+            }
+        )
+    }
+
+    if (showTestSmsParserDialog) {
+        com.example.ui.screens.TestSmsParserDialog(
+            currencySymbol = currency,
+            hasReadSmsPermission = hasReadSmsPermission,
+            onDiagnoseSms = { sender, body, ts ->
+                viewModel.diagnoseTestSms(sender = sender, body = body, timestamp = ts)
+            },
+            onLoadRecentInboxSms = { onLoaded ->
+                viewModel.loadRecentInboxSmsDiagnostics(limit = 50, onResult = onLoaded)
+            },
+            onImportDiagnosedSms = { report, forceUnique ->
+                viewModel.importDiagnosedSms(
+                    report = report,
+                    forceUniqueSignature = forceUnique,
+                    context = context
+                )
+            },
+            onDismiss = { showTestSmsParserDialog = false }
+        )
+    }
+
+    val importedBackupToConfirm = pendingImportedSettingsBackup
+    if (importedBackupToConfirm != null) {
+        com.example.ui.screens.ImportSettingsBackupPreviewDialog(
+            payload = importedBackupToConfirm,
+            onDismiss = { pendingImportedSettingsBackup = null },
+            onConfirmImport = { mode ->
+                viewModel.importSettingsAndRulesBackup(context, importedBackupToConfirm, mode)
+                pendingImportedSettingsBackup = null
             }
         )
     }

@@ -106,15 +106,23 @@ abstract class BankParser {
     }
 
     protected open fun extractAmount(message: String): BigDecimal? {
-        // Strip balance/limit clauses first when searching for transaction amount if needed,
-        // or match primary transaction amount patterns
-        for (pattern in CompiledPatterns.AMOUNT_PATTERNS) {
-            val matches = pattern.findAll(message)
-            for (match in matches) {
-                val raw = match.groupValues[1].replace(",", "").trim()
-                val parsed = raw.toBigDecimalOrNull()
-                if (parsed != null && parsed > BigDecimal.ZERO) {
-                    return parsed
+        // Strip balance/limit clauses first so "Avl Bal Rs 50,000" is never picked ahead of the transaction amount
+        val withoutBalanceClauses = message.replace(
+            Regex(
+                """(?:avl\.?\s*bal|available\s+bal|avail\.?\s*(?:bal|limit)|curr(?:ent)?\s+bal|clear\s+bal|updated\s+bal|closing\s+bal|total\s+avl|available\s+(?:credit\s+)?limit)[^.\n\r;]*""",
+                RegexOption.IGNORE_CASE
+            ),
+            " "
+        )
+        for (candidateText in listOf(withoutBalanceClauses, message)) {
+            for (pattern in CompiledPatterns.AMOUNT_PATTERNS) {
+                val matches = pattern.findAll(candidateText)
+                for (match in matches) {
+                    val raw = match.groupValues[1].replace(",", "").trim()
+                    val parsed = raw.toBigDecimalOrNull()
+                    if (parsed != null && parsed > BigDecimal.ZERO) {
+                        return parsed
+                    }
                 }
             }
         }
@@ -135,9 +143,9 @@ abstract class BankParser {
         }
 
         val expenseKeywords = listOf(
-            "debited", "spent", "paid", "withdrawn", "sent", "charged",
-            "purchase", "deducted", "used at", "transferred to",
-            "dr ", "dr.", "trf to"
+            "debited", "auto-debited", "auto debited", "spent", "paid", "withdrawn", "sent", "charged",
+            "purchase", "deducted", "used at", "used for", "transferred to", "transferred from",
+            "dr ", "dr.", "trf to", "txn of", "transaction of", "payment of"
         )
         val incomeKeywords = listOf(
             "credited", "received", "deposited", "refund", "cashback",
@@ -161,13 +169,16 @@ abstract class BankParser {
                 lowerMessage.contains("debited by") ||
                 lowerMessage.contains("debited for") ||
                 lowerMessage.contains("debited with") ||
+                lowerMessage.contains("debited towards") ||
                 lowerMessage.contains("is debited") ||
                 lowerMessage.contains("has been debited") ||
                 lowerMessage.contains("a/c debited") ||
                 lowerMessage.contains("acct debited") ||
                 lowerMessage.contains("sent rs") ||
+                lowerMessage.contains("sent inr") ||
                 lowerMessage.contains("spent on") ||
-                lowerMessage.contains("paid rs")
+                lowerMessage.contains("paid rs") ||
+                lowerMessage.contains("paid inr")
             ) {
                 return TransactionType.EXPENSE
             }
@@ -177,7 +188,8 @@ abstract class BankParser {
                 lowerMessage.contains("is credited") ||
                 lowerMessage.contains("has been credited") ||
                 lowerMessage.contains("a/c credited") ||
-                lowerMessage.contains("received in")
+                lowerMessage.contains("received in") ||
+                lowerMessage.contains("payment of") && lowerMessage.contains("received")
             ) {
                 return TransactionType.INCOME
             }
@@ -333,10 +345,11 @@ abstract class BankParser {
             .replace(Regex("""(?:cheques?|chqs?|credits?|deposits?)\s+(?:deposited|in\s+a/c)\s+(?:are\s+)?subject\s+to\s+clearing"""), "")
 
         val transactionIndicators = listOf(
-            "debited", "credited", "spent", "paid", "withdrawn",
+            "debited", "auto-debited", "auto debited", "credited", "spent", "paid", "withdrawn",
             "received", "deposited", "sent",
             "purchase", "refund", "deducted", "transferred", "trf to",
-            "charged", "used at", "cashback"
+            "charged", "used at", "used for", "cashback",
+            "txn of", "transaction of", "payment of"
         )
         return transactionIndicators.any { cleanedLower.contains(it) }
     }
@@ -349,50 +362,89 @@ abstract class BankParser {
             Regex("""\buse\s+otp\b""")
         )
 
-        private val MANDATE_AND_PREDEBIT_PHRASES = listOf(
-            "mandate", "e-mandate", "emandate", "umn:", "umn ",
-            "nach ", "e-nach", "enach", "standing instruction",
-            "si registration", "si created", "autopay setup",
-            "autopay registered", "autopay registration", "autopay created",
-            "autopay active", "autopay cancelled", "autopay revoked",
-            "auto-debit setup", "auto-debit registered", "auto debit setup",
+        /**
+         * Strong phrases that always indicate a future/setup/failed/non-completed message,
+         * even if debit/credit words appear elsewhere in the SMS.
+         */
+        private val STRICT_NON_TXN_PHRASES = listOf(
             "pre-debit", "pre debit", "will be debited", "shall be debited",
             "scheduled for debit", "going to be debited", "upcoming debit",
             "upcoming autopay", "upcoming emi", "approve mandate",
             "create mandate", "modify mandate", "revoke mandate",
-            "recurring payment setup", "recurring mandate"
-        )
-
-        private val BILL_REMINDER_AND_NON_TXN_PHRASES = listOf(
+            "mandate created", "mandate registered", "mandate approved",
+            "mandate revoked", "mandate cancelled", "e-mandate registered",
+            "si registration", "si created", "autopay setup",
+            "autopay registered", "autopay registration", "autopay created",
+            "autopay cancelled", "autopay revoked",
+            "auto-debit setup", "auto-debit registered", "auto debit setup",
+            "recurring payment setup", "recurring mandate",
             "requested money", "collect request", "has requested",
             "bill is generated", "bill generated", "statement is ready",
-            "statement is generated", "statement generated", "statement for",
-            "stmt for", "e-statement", "estatement",
+            "statement is generated", "statement generated",
             "minimum amount due", "min amount due", "min amt due", "min due",
             "minimum due", "total amount due", "total amt due", "total due",
             "bill is due", "bill due", "payment due", "payment is due",
-            "amount due", "amt due", "is due on", "due on ", "due date",
-            "due by ", "pay by ", "pay before", "payable by",
+            "amount due", "amt due", "is due on",
+            "ensure sufficient balance", "maintain sufficient balance",
+            "emi due", "transaction failed", "payment failed", "txn failed",
+            "has failed", "was declined", "has been declined", "txn declined",
+            "transaction declined", "card declined",
+            "could not be processed", "was unsuccessful", "is unsuccessful"
+        )
+
+        /**
+         * Soft non-transaction phrases that indicate a reminder/setup SMS UNLESS the message
+         * explicitly states a completed debit/credit/spend already occurred (e.g. an actual
+         * NACH/Mandate debit or a credit card spend with a "check statement for details" footer).
+         */
+        private val SOFT_NON_TXN_PHRASES = listOf(
+            "mandate", "e-mandate", "emandate", "umn:", "umn ",
+            "nach ", "e-nach", "enach", "standing instruction",
+            "autopay active",
+            "statement for", "stmt for", "e-statement", "estatement",
+            "due on ", "due date", "due by ", "pay by ", "pay before", "payable by",
             "bill of rs", "bill for rs", "reminder", "kindly pay",
             "please pay", "to avoid late", "late payment",
             "ignore if already paid", "ignore if paid",
-            "ensure sufficient balance", "maintain sufficient balance",
-            "emi due", "overdue", "failed", "declined",
-            "could not be processed", "was unsuccessful"
+            "overdue"
         )
 
-        fun isMandateOrBillReminderOrNonTransaction(message: String): Boolean {
+        private val COMPLETED_TXN_OVERRIDE_PHRASES = listOf(
+            "has been debited", "is debited", "debited from", "debited by",
+            "debited for", "debited with", "debited towards", "a/c debited", "acct debited",
+            "auto-debited", "auto debited",
+            "has been credited", "is credited", "credited to your", "credited to a/c",
+            "credited with", "a/c credited",
+            "spent on", "has been spent", "paid rs", "paid inr", "paid ₹",
+            "sent rs", "sent inr", "withdrawn from", "payment of rs", "payment of inr",
+            "received towards", "received in your", "successfully paid"
+        )
+
+        fun hasCompletedTransactionSignal(lowerMessage: String): Boolean {
+            return COMPLETED_TXN_OVERRIDE_PHRASES.any { lowerMessage.contains(it) }
+        }
+
+        fun diagnoseRejectionReason(message: String): String? {
             val lowerMessage = message.lowercase()
-            if (PURE_OTP_PATTERNS.any { it.containsMatchIn(lowerMessage) }) {
-                return true
+            val otpMatch = PURE_OTP_PATTERNS.firstOrNull { it.containsMatchIn(lowerMessage) }
+            if (otpMatch != null) {
+                return "Filtered as OTP / verification code"
             }
-            if (MANDATE_AND_PREDEBIT_PHRASES.any { lowerMessage.contains(it) }) {
-                return true
+            val strictMatch = STRICT_NON_TXN_PHRASES.firstOrNull { lowerMessage.contains(it) }
+            if (strictMatch != null) {
+                return "Filtered as non-transaction / pre-debit / failed alert (matched \"$strictMatch\")"
             }
-            if (BILL_REMINDER_AND_NON_TXN_PHRASES.any { lowerMessage.contains(it) }) {
-                return true
+            if (!hasCompletedTransactionSignal(lowerMessage)) {
+                val softMatch = SOFT_NON_TXN_PHRASES.firstOrNull { lowerMessage.contains(it) }
+                if (softMatch != null) {
+                    return "Filtered as bill reminder / mandate / statement notice (matched \"$softMatch\")"
+                }
             }
-            return false
+            return null
+        }
+
+        fun isMandateOrBillReminderOrNonTransaction(message: String): Boolean {
+            return diagnoseRejectionReason(message) != null
         }
     }
 

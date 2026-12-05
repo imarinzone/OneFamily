@@ -290,7 +290,7 @@ private fun formatFullTimestamp(millis: Long): String {
 }
 
 @Composable
-private fun ModalSheetDragHandle(modifier: Modifier = Modifier) {
+internal fun ModalSheetDragHandle(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .padding(top = 4.dp, bottom = 6.dp)
@@ -349,7 +349,7 @@ private fun M3ModalHeroHeader(
 }
 
 @Composable
-private fun AnimatedModalSheetContainer(
+internal fun AnimatedModalSheetContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
@@ -551,10 +551,8 @@ private fun InteractiveReceiptSheet(
         allCats.filter { !ExpenseCategories.isIncomeCategory(it) }
     }
     val incomeCategories = remember(allCats) {
-        allCats.filter {
-            ExpenseCategories.isIncomeCategory(it) || ExpenseCategories.isSelfTransferCategory(it)
-        }.ifEmpty {
-            ExpenseCategories.INCOME_CATEGORIES + "Self Transfer"
+        allCats.filter { ExpenseCategories.isIncomeCategory(it) }.ifEmpty {
+            ExpenseCategories.INCOME_CATEGORIES
         }
     }
 
@@ -852,6 +850,7 @@ private fun InteractiveReceiptSheet(
                                             userEditedCategory = true
                                             category = cat
                                             if (ExpenseCategories.isSelfTransferCategory(cat)) {
+                                                type = "EXPENSE"
                                                 if (!userEditedExcluded) {
                                                     isExcludedFromExpense = true
                                                 }
@@ -1153,7 +1152,7 @@ private fun InteractiveReceiptSheet(
                                     onClick = {
                                         performHaptic()
                                         type = "INCOME"
-                                        if (!ExpenseCategories.isIncomeCategory(category) && !ExpenseCategories.isSelfTransferCategory(category)) {
+                                        if (!ExpenseCategories.isIncomeCategory(category)) {
                                             category = incomeCategories.firstOrNull() ?: "Salary & Income"
                                         }
                                     },
@@ -2345,12 +2344,12 @@ fun QuickCategoryPickerDialog(
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
         val filtered = if (isIncomeTx) {
-            raw.filter { ExpenseCategories.isIncomeCategory(it) || ExpenseCategories.isSelfTransferCategory(it) }
+            raw.filter { ExpenseCategories.isIncomeCategory(it) }
         } else {
             raw.filter { !ExpenseCategories.isIncomeCategory(it) }
         }
         filtered.ifEmpty {
-            if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES + "Self Transfer" else ExpenseCategories.EXPENSE_ONLY
+            if (isIncomeTx) ExpenseCategories.INCOME_CATEGORIES else ExpenseCategories.EXPENSE_ONLY
         }
     }
 

@@ -509,3 +509,124 @@ class DOPBankParser : BankParser() {
         return normalized.contains("IPPBSM") || normalized.contains("DOPBNK") || normalized == "IPPB"
     }
 }
+
+/**
+ * IDBI Bank Parser (`IDBIBK`, `IDBIBN`)
+ */
+class IDBIBankParser : BankParser() {
+    override val bankName: String = "IDBI Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("IDBI")
+    }
+}
+
+/**
+ * Bank of Maharashtra Parser (`MAHABK`, `BOMSMS`)
+ */
+class BankOfMaharashtraParser : BankParser() {
+    override val bankName: String = "Bank of Maharashtra"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("MAHABK") || normalized.contains("BOMSMS") || normalized.contains("MAHBNK")
+    }
+}
+
+/**
+ * Equitas Small Finance Bank Parser (`EQUITB`, `EQUTAS`)
+ */
+class EquitasBankParser : BankParser() {
+    override val bankName: String = "Equitas Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("EQUIT") || normalized.contains("EQUTAS")
+    }
+}
+
+/**
+ * City Union Bank Parser (`CUBANK`, `CUBSMS`)
+ */
+class CityUnionBankParser : BankParser() {
+    override val bankName: String = "City Union Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("CUBANK") || normalized.contains("CUBSMS") || normalized == "CUB"
+    }
+}
+
+/**
+ * Saraswat Bank Parser (`SARASW`, `SRCBANK`)
+ */
+class SaraswatBankParser : BankParser() {
+    override val bankName: String = "Saraswat Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("SARASW") || normalized.contains("SRCBNK")
+    }
+}
+
+/**
+ * Jio Payments Bank Parser (`JIOBNK`, `JIOPAY`)
+ */
+class JioPaymentsBankParser : BankParser() {
+    override val bankName: String = "Jio Payments Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("JIOBNK") || normalized.contains("JIOPAY")
+    }
+}
+
+/**
+ * Ujjivan Small Finance Bank Parser (`UJJIVN`, `UJJBNK`)
+ */
+class UjjivanBankParser : BankParser() {
+    override val bankName: String = "Ujjivan Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("UJJIV") || normalized.contains("UJJBNK")
+    }
+}
+
+/**
+ * Punjab & Sind Bank Parser (`PSBBNK`, `PSBSMS`)
+ */
+class PunjabSindBankParser : BankParser() {
+    override val bankName: String = "Punjab & Sind Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("PSBBNK") || normalized.contains("PSBSMS")
+    }
+}
+
+/**
+ * Tamilnad Mercantile Bank Parser (`TMBBNK`, `TMBSMS`)
+ */
+class TamilnadMercantileParser : BankParser() {
+    override val bankName: String = "TMB Bank"
+
+    override fun canHandle(sender: String): Boolean {
+        val normalized = sender.uppercase()
+        return normalized.contains("TMBBNK") || normalized.contains("TMBSMS")
+    }
+}
+
+/**
+ * Generic DLT Bank / UPI / Card Fallback Parser for banks with non-standard or newly introduced
+ * DLT sender IDs (e.g. cooperative banks, regional banks, or new DLT headers) when the SMS body
+ * contains explicit account/card/UPI markers and a clear transaction verb + amount.
+ */
+class GenericDLTBankParser(
+    private val inferredBankLabel: String
+) : BankParser() {
+    override val bankName: String = inferredBankLabel
+
+    override fun canHandle(sender: String): Boolean = true
+}

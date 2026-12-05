@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -120,6 +121,7 @@ fun LearnedRulesSettingsPage(
     onAddCustomExcludeKeyword: (String) -> Unit,
     onRemoveCustomExcludeKeyword: (String) -> Unit,
     onClearDismissedRefunds: () -> Unit,
+    onSettingsBackupClick: () -> Unit = {},
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -185,6 +187,22 @@ fun LearnedRulesSettingsPage(
                         onBackClick = onBackClick
                     )
                 }
+                IconButton(
+                    onClick = {
+                        performHaptic()
+                        onSettingsBackupClick()
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("learned_rules_backup_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhoneAndroid,
+                        contentDescription = "Export or import settings and rules",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 FilledTonalButton(
                     onClick = {
                         performHaptic()

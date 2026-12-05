@@ -128,19 +128,19 @@ enum class SmsSyncPeriodOption(
         }
 
         return when (this) {
-            LAST_24_HOURS -> (referenceMillis - 24L * 3_600_000L) to referenceMillis
+            LAST_24_HOURS -> (referenceMillis - 24L * 3_600_000L) to null
             ALL_TIME -> null to null
-            THIS_MONTH -> dayStart(currentYear, currentMonth, 1) to referenceMillis
-            LAST_30_DAYS -> (referenceMillis - 30L * 86_400_000L) to referenceMillis
-            LAST_90_DAYS -> (referenceMillis - 90L * 86_400_000L) to referenceMillis
-            LAST_180_DAYS -> (referenceMillis - 180L * 86_400_000L) to referenceMillis
-            CURRENT_FY -> dayStart(currentFyStartYear, Calendar.APRIL, 1) to referenceMillis
-            LAST_365_DAYS -> (referenceMillis - 365L * 86_400_000L) to referenceMillis
+            THIS_MONTH -> dayStart(currentYear, currentMonth, 1) to null
+            LAST_30_DAYS -> (referenceMillis - 30L * 86_400_000L) to null
+            LAST_90_DAYS -> (referenceMillis - 90L * 86_400_000L) to null
+            LAST_180_DAYS -> (referenceMillis - 180L * 86_400_000L) to null
+            CURRENT_FY -> dayStart(currentFyStartYear, Calendar.APRIL, 1) to null
+            LAST_365_DAYS -> (referenceMillis - 365L * 86_400_000L) to null
             CUSTOM -> {
                 if (customRange != null) {
                     minOf(customRange.first, customRange.second) to maxOf(customRange.first, customRange.second)
                 } else {
-                    (referenceMillis - 90L * 86_400_000L) to referenceMillis
+                    (referenceMillis - 90L * 86_400_000L) to null
                 }
             }
         }
@@ -664,6 +664,10 @@ data class SmsSyncProgressState(
     val readSmsCount: Int = 0,
     val matchedTransactionsCount: Int = 0,
     val savedTransactionsCount: Int = 0,
+    val alreadySyncedSkippedCount: Int = 0,
+    val balanceAlertsCount: Int = 0,
+    val unrecognizedSmsCount: Int = 0,
+    val lastSyncedPeriodLabel: String = "",
     val statusMessage: String = "",
     val readerThreadCount: Int = SmsInboxReader.DEFAULT_PARALLEL_READER_THREADS,
     val writerThreadCount: Int = SmsInboxReader.DEFAULT_PARALLEL_WRITER_THREADS,
@@ -1978,6 +1982,57 @@ class OneFamilyViewModel(
         _errorMessage.value = message.ifBlank { "Failed to export CSV file." }
     }
 
+    fun captureSettingsAndRulesBackup(context: Context): Pair<String, com.example.data.export.SettingsAndRulesBackupPayload> {
+        val appCtx = repository.getAppContext() ?: context.applicationContext
+        val payload = com.example.data.export.SettingsAndRulesBackupManager.captureCurrentBackup(
+            context = appCtx,
+            preferredCurrency = uiState.value.activeCurrencySymbol,
+            smsSyncPeriodOption = _smsSyncPeriodOption.value,
+            smsSyncCustomRange = _smsSyncCustomRange.value
+        )
+        val json = com.example.data.export.SettingsAndRulesBackupManager.encodeToJson(payload)
+        return json to payload
+    }
+
+    fun importSettingsAndRulesBackup(
+        context: Context,
+        payload: com.example.data.export.SettingsAndRulesBackupPayload,
+        mode: com.example.data.export.RulesImportMode
+    ) {
+        val appCtx = repository.getAppContext() ?: context.applicationContext
+        viewModelScope.launch {
+            runCatching {
+                val summary = com.example.data.export.SettingsAndRulesBackupManager.applyBackupToDevice(
+                    context = appCtx,
+                    payload = payload,
+                    mode = mode
+                )
+                if (payload.preferredCurrency.isNotBlank() &&
+                    payload.preferredCurrency != uiState.value.activeCurrencySymbol
+                ) {
+                    updatePreferredCurrency(payload.preferredCurrency)
+                }
+                _smsSyncPeriodOption.value = payload.smsSyncPeriodOption
+                if (payload.smsSyncCustomStartMillis != null && payload.smsSyncCustomEndMillis != null) {
+                    _smsSyncCustomRange.value = payload.smsSyncCustomStartMillis to payload.smsSyncCustomEndMillis
+                }
+                summary
+            }.onSuccess { summary ->
+                _statusBanner.value = "Restored app settings, ${summary.rulesCount} rules & ${summary.keywordsCount} exclude keywords."
+            }.onFailure { err ->
+                _errorMessage.value = err.localizedMessage ?: "Failed to apply settings backup."
+            }
+        }
+    }
+
+    fun notifySettingsBackupResult(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun notifySettingsBackupError(message: String) {
+        _errorMessage.value = message.ifBlank { "Failed to process settings backup file." }
+    }
+
     fun dismissBanner() {
         _statusBanner.value = null
         _errorMessage.value = null
@@ -2074,7 +2129,8 @@ class OneFamilyViewModel(
         batchSize: Int = SmsInboxReader.DEFAULT_SMS_BATCH_SIZE,
         perBatchDelayMs: Long = 35L,
         minTimestampMillis: Long? = null,
-        maxTimestampMillis: Long? = null
+        maxTimestampMillis: Long? = null,
+        forceScanAllUris: Boolean = false
     ): Pair<List<SmsCandidate>, Int> = coroutineScope {
         val effectiveReaderThreads = readerThreads.coerceAtLeast(SmsInboxReader.MIN_PARALLEL_THREADS)
         val effectiveWriterThreads = writerThreads.coerceAtLeast(SmsInboxReader.MIN_PARALLEL_THREADS)
@@ -2197,6 +2253,17 @@ class OneFamilyViewModel(
                 }
             }
 
+            val onStatsCallback: suspend (com.example.data.sms.SmsScanBreakdownStats) -> Unit = { stats ->
+                synchronized(syncProgressLock) {
+                    val cur = _smsSyncProgress.value
+                    _smsSyncProgress.value = cur.copy(
+                        alreadySyncedSkippedCount = stats.alreadySyncedSkipped,
+                        balanceAlertsCount = stats.balanceAlerts,
+                        unrecognizedSmsCount = stats.unrecognizedOrFiltered
+                    )
+                }
+            }
+
             val discovered = if (rawRowsOverride != null) {
                 val filteredRows = rawRowsOverride.filter { row ->
                     (minTimestampMillis == null || row.timestamp >= minTimestampMillis) &&
@@ -2222,7 +2289,8 @@ class OneFamilyViewModel(
                         }
                     },
                     onBatchParsed = onBatchParsedCallback,
-                    onBalanceUpdatesParsed = onBalanceUpdatesCallback
+                    onBalanceUpdatesParsed = onBalanceUpdatesCallback,
+                    onStatsUpdated = onStatsCallback
                 )
             } else {
                 smsInboxReader.scanDeviceSmsInboxWithProgress(
@@ -2232,6 +2300,7 @@ class OneFamilyViewModel(
                     perBatchDelayMs = perBatchDelayMs,
                     minTimestampMillis = minTimestampMillis,
                     maxTimestampMillis = maxTimestampMillis,
+                    forceScanAllUris = forceScanAllUris,
                     onProgress = { readCount, totalCount, matchedCount ->
                         synchronized(syncProgressLock) {
                             val cur = _smsSyncProgress.value
@@ -2246,7 +2315,8 @@ class OneFamilyViewModel(
                         }
                     },
                     onBatchParsed = onBatchParsedCallback,
-                    onBalanceUpdatesParsed = onBalanceUpdatesCallback
+                    onBalanceUpdatesParsed = onBalanceUpdatesCallback,
+                    onStatsUpdated = onStatsCallback
                 )
             }
 
@@ -2318,6 +2388,10 @@ class OneFamilyViewModel(
                 if (previousJobToAwait != null) {
                     runCatching { previousJobToAwait.join() }
                     smsSyncActiveGuard.set(true)
+                }
+                if (forceRestart) {
+                    // Clear any stale in-flight locks from cancelled/timed-out syncs so Force Sync never drops SMS
+                    OneFamilyRepository.clearInFlightSmsSignatures()
                 }
                 val configuredReaders = SmsInboxReader.DEFAULT_PARALLEL_READER_THREADS
                 val configuredWriters = SmsInboxReader.DEFAULT_PARALLEL_WRITER_THREADS
@@ -2419,7 +2493,8 @@ class OneFamilyViewModel(
                     batchSize = configuredBatchSize,
                     perBatchDelayMs = smoothBatchDelayMs,
                     minTimestampMillis = minTimestampMillis,
-                    maxTimestampMillis = maxTimestampMillis
+                    maxTimestampMillis = maxTimestampMillis,
+                    forceScanAllUris = forceRestart
                 )
 
                 if (discovered.isNotEmpty()) {
@@ -2479,18 +2554,22 @@ class OneFamilyViewModel(
                     )
                 }
 
-                val finalRead = _smsSyncProgress.value.readSmsCount
-                val finalTotal = _smsSyncProgress.value.totalSmsCount
+                val finalProgress = _smsSyncProgress.value
+                val finalRead = finalProgress.readSmsCount
+                val finalTotal = finalProgress.totalSmsCount
+                val alreadyCount = finalProgress.alreadySyncedSkippedCount
+                val unrecCount = finalProgress.unrecognizedSmsCount
                 synchronized(syncProgressLock) {
                     _smsSyncProgress.value = _smsSyncProgress.value.copy(
                         isSyncing = false,
                         isCompleted = true,
                         readSmsCount = finalTotal.coerceAtLeast(finalRead),
                         savedTransactionsCount = totalImported,
+                        lastSyncedPeriodLabel = effectivePeriod.label,
                         statusMessage = if (totalImported > 0) {
-                            "Completed! Rechecked $finalTotal SMS (${effectivePeriod.label}) and synced $totalImported transactions."
+                            "Synced $totalImported new from $finalTotal SMS (${effectivePeriod.label}) • $alreadyCount already in app • $unrecCount non-txn"
                         } else {
-                            "Completed! Rechecked $finalTotal SMS (${effectivePeriod.label}). All transactions are up to date."
+                            "Checked $finalTotal SMS (${effectivePeriod.label}): $alreadyCount already in app, $unrecCount non-txn. Up to date."
                         }
                     )
                 }
@@ -2560,6 +2639,103 @@ class OneFamilyViewModel(
         } else {
             _errorMessage.value = "SMS did not match a bank/UPI debit or credit alert."
         }
+    }
+
+    private fun buildCurrentExistingSignaturesSet(allTransactions: List<ExpenseTransaction>): Set<String> {
+        val stateSigs = allTransactions
+            .flatMap { tx ->
+                val rawBody = SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
+                val contentKeys = if (rawBody.isNotBlank() && tx.smsSignature.isNotBlank()) {
+                    SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, tx.transactionDateMillis)
+                } else {
+                    emptyList()
+                }
+                val idKeys = if (tx.smsSignature.isNotBlank() || tx.id.startsWith("sms_")) {
+                    listOf(tx.id)
+                } else {
+                    emptyList()
+                }
+                tx.linkedSmsSignatures + listOf(tx.smsSignature) + idKeys + contentKeys
+            }
+            .filter { it.isNotBlank() }
+            .flatMap { listOf(it, it.removePrefix("sms_")) }
+            .toSet()
+        val localSigs = if (currentUserId.isNotBlank()) {
+            LocalAccountDataStore.getAllExistingSmsSignatures(currentUserId)
+        } else {
+            emptySet()
+        }
+        return stateSigs + localSigs
+    }
+
+    fun diagnoseTestSms(
+        sender: String,
+        body: String,
+        timestamp: Long = System.currentTimeMillis()
+    ): com.example.data.sms.SmsDiagnosticReport {
+        val state = uiState.value
+        val allTransactions = state.personalExpenses + state.sharedExpenses
+        val existingSignatures = buildCurrentExistingSignaturesSet(allTransactions)
+        return com.example.data.sms.SmsParserDiagnostics.diagnoseSms(
+            smsInboxReader = smsInboxReader,
+            sender = sender,
+            body = body,
+            timestamp = timestamp,
+            existingTransactions = allTransactions,
+            existingSignatures = existingSignatures,
+            syncPeriodOption = _smsSyncPeriodOption.value,
+            customRange = _smsSyncCustomRange.value
+        )
+    }
+
+    fun loadRecentInboxSmsDiagnostics(
+        limit: Int = 50,
+        onResult: (List<com.example.data.sms.SmsInboxDiagnosticItem>) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val state = uiState.value
+            val allTransactions = state.personalExpenses + state.sharedExpenses
+            val existingSignatures = buildCurrentExistingSignaturesSet(allTransactions)
+            val rawRows = runCatching { smsInboxReader.readRecentRawSms(limit = limit) }.getOrDefault(emptyList())
+            val periodOption = _smsSyncPeriodOption.value
+            val customRange = _smsSyncCustomRange.value
+            val items = rawRows.map { row ->
+                val report = com.example.data.sms.SmsParserDiagnostics.diagnoseSms(
+                    smsInboxReader = smsInboxReader,
+                    sender = row.sender,
+                    body = row.body,
+                    timestamp = row.timestamp,
+                    existingTransactions = allTransactions,
+                    existingSignatures = existingSignatures,
+                    syncPeriodOption = periodOption,
+                    customRange = customRange
+                )
+                com.example.data.sms.SmsInboxDiagnosticItem(rawSms = row, report = report)
+            }
+            withContext(Dispatchers.Main) {
+                onResult(items)
+            }
+        }
+    }
+
+    fun importDiagnosedSms(
+        report: com.example.data.sms.SmsDiagnosticReport,
+        forceUniqueSignature: Boolean = false,
+        context: Context? = null
+    ) {
+        val baseCandidate = report.candidateForImport ?: return
+        val effectiveCandidate = if (forceUniqueSignature) {
+            baseCandidate.copy(id = "${baseCandidate.id}_m${System.currentTimeMillis() % 100000L}")
+        } else {
+            baseCandidate
+        }
+        val state = uiState.value
+        importSmsCandidate(
+            candidate = effectiveCandidate,
+            asShared = state.household != null,
+            context = context,
+            triggerNotification = false
+        )
     }
 
     fun importSmsCandidate(

@@ -394,10 +394,8 @@ object AutoLearningEngine {
         if (settings.autoCategorizeEnabled && matchedRule != null && matchedRule.learnedCategory.isNotBlank()) {
             val candidateCat = ExpenseCategories.normalizeCategory(matchedRule.learnedCategory)
             val ruleCatIsIncome = ExpenseCategories.isIncomeCategory(candidateCat)
-            val isSelfTransfer = ExpenseCategories.isSelfTransferCategory(candidateCat)
-            // Keep income vs expense polarity compatible so an expense rule doesn't override a refund credit,
-            // while allowing Self Transfer to apply to either debit or credit legs.
-            if (isIncome == ruleCatIsIncome || isSelfTransfer) {
+            // Keep income vs expense polarity compatible so an expense rule doesn't override a refund credit
+            if (isIncome == ruleCatIsIncome) {
                 resolvedCategory = candidateCat
                 appliedCategoryFromRule = true
             }
@@ -427,7 +425,7 @@ object AutoLearningEngine {
             if (selfTransferReason != null) {
                 shouldExclude = true
                 exclusionReason = selfTransferReason
-                if (!appliedCategoryFromRule && resolvedCategory.equals("Unknown", ignoreCase = true)) {
+                if (!appliedCategoryFromRule && !isIncome && resolvedCategory.equals("Unknown", ignoreCase = true)) {
                     resolvedCategory = "Self Transfer"
                 }
             } else if (ExpenseCategories.isSelfTransferCategory(resolvedCategory)) {

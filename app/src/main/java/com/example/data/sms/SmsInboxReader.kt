@@ -44,6 +44,14 @@ data class RawSmsRow(
     val timestamp: Long
 )
 
+data class SmsScanBreakdownStats(
+    val totalRead: Int = 0,
+    val newlyMatched: Int = 0,
+    val alreadySyncedSkipped: Int = 0,
+    val balanceAlerts: Int = 0,
+    val unrecognizedOrFiltered: Int = 0
+)
+
 class SmsInboxReader(private val context: Context) {
 
     /**
@@ -71,11 +79,13 @@ class SmsInboxReader(private val context: Context) {
             matchedCount: Int,
             latestCandidate: SmsCandidate?
         ) -> Unit = { _, _, _, _, _ -> },
-        onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {}
+        onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {},
+        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {}
     ): List<SmsCandidate> {
         val totalCount = rawRows.size
         if (totalCount == 0) {
             onProgress(0, 0, 0)
+            onStatsUpdated(SmsScanBreakdownStats())
             return emptyList()
         }
 
@@ -89,6 +99,9 @@ class SmsInboxReader(private val context: Context) {
         val latestBalanceUpdatesByAccount = mutableMapOf<String, ParsedBalanceUpdate>()
         val readCounter = AtomicInteger(0)
         val matchedCounter = AtomicInteger(0)
+        val alreadySyncedCounter = AtomicInteger(0)
+        val balanceAlertCounter = AtomicInteger(0)
+        val unrecognizedCounter = AtomicInteger(0)
         var maxReportedRead = 0
         var maxReportedMatched = 0
 
@@ -127,8 +140,9 @@ class SmsInboxReader(private val context: Context) {
                                             val contentKey = buildSmsContentKey(body, timestamp)
                                             val adjacentKeys = buildSmsAdjacentContentKeys(body, timestamp)
                                             val normalizedBody = normalizeSmsBody(body)
+                                            val refPart = parsed.reference.orEmpty().trim().uppercase(Locale.US)
                                             val bodyIdentityKey = if (normalizedBody.length >= 15) {
-                                                "${parsed.type.name}|${String.format(Locale.US, "%.2f", parsed.amount.toDouble())}|$normalizedBody"
+                                                "${parsed.type.name}|${String.format(Locale.US, "%.2f", parsed.amount.toDouble())}|$refPart|$normalizedBody"
                                             } else {
                                                 ""
                                             }
@@ -184,6 +198,7 @@ class SmsInboxReader(private val context: Context) {
                                                     allCandidates.add(candidate)
                                                     candidate
                                                 } else {
+                                                    alreadySyncedCounter.incrementAndGet()
                                                     null
                                                 }
                                             }
@@ -220,6 +235,7 @@ class SmsInboxReader(private val context: Context) {
                                                 timestamp = timestamp
                                             )
                                             if (balUpdate != null) {
+                                                balanceAlertCounter.incrementAndGet()
                                                 val balKey = "${balUpdate.bankName.lowercase()}|${balUpdate.isFromCard}|${balUpdate.accountNumber.orEmpty()}"
                                                 synchronized(signatureLock) {
                                                     val prev = latestBalanceUpdatesByAccount[balKey]
@@ -227,6 +243,8 @@ class SmsInboxReader(private val context: Context) {
                                                         latestBalanceUpdatesByAccount[balKey] = balUpdate
                                                     }
                                                 }
+                                            } else {
+                                                unrecognizedCounter.incrementAndGet()
                                             }
                                         }
                                     }
@@ -258,6 +276,15 @@ class SmsInboxReader(private val context: Context) {
                                     monotonicMatched,
                                     latestCandidate
                                 )
+                                onStatsUpdated(
+                                    SmsScanBreakdownStats(
+                                        totalRead = monotonicRead,
+                                        newlyMatched = monotonicMatched,
+                                        alreadySyncedSkipped = alreadySyncedCounter.get(),
+                                        balanceAlerts = balanceAlertCounter.get(),
+                                        unrecognizedOrFiltered = unrecognizedCounter.get()
+                                    )
+                                )
                                 if (perBatchDelayMs > 0L && monotonicRead < totalCount) {
                                     delay(perBatchDelayMs)
                                 }
@@ -274,6 +301,15 @@ class SmsInboxReader(private val context: Context) {
         }
 
         LocalAccountDataStore.persistSmsRawCache()
+        onStatsUpdated(
+            SmsScanBreakdownStats(
+                totalRead = totalCount,
+                newlyMatched = matchedCounter.get(),
+                alreadySyncedSkipped = alreadySyncedCounter.get(),
+                balanceAlerts = balanceAlertCounter.get(),
+                unrecognizedOrFiltered = unrecognizedCounter.get()
+            )
+        )
         val collectedBalanceUpdates = synchronized(signatureLock) {
             latestBalanceUpdatesByAccount.values.sortedBy { it.timestamp }
         }
@@ -296,6 +332,7 @@ class SmsInboxReader(private val context: Context) {
         maxMessages: Int = Int.MAX_VALUE,
         minTimestampMillis: Long? = null,
         maxTimestampMillis: Long? = null,
+        forceScanAllUris: Boolean = false,
         batchSize: Int = DEFAULT_SMS_BATCH_SIZE,
         readerThreads: Int = DEFAULT_PARALLEL_READER_THREADS,
         perBatchDelayMs: Long = 45L,
@@ -307,9 +344,11 @@ class SmsInboxReader(private val context: Context) {
             matchedCount: Int,
             latestCandidate: SmsCandidate?
         ) -> Unit = { _, _, _, _, _ -> },
-        onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {}
+        onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {},
+        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {}
     ): List<SmsCandidate> = withContext(Dispatchers.IO) {
         val rawRows = mutableListOf<RawSmsRow>()
+        val seenRawKeys = mutableSetOf<String>()
 
         val urisToTry = listOf(
             Telephony.Sms.Inbox.CONTENT_URI,
@@ -327,24 +366,13 @@ class SmsInboxReader(private val context: Context) {
         var hadSecurityException = false
         var securityError: SecurityException? = null
         for (uri: Uri in urisToTry) {
-            if (processedAnyUri) break
+            if (processedAnyUri && !forceScanAllUris) break
             try {
-                val clauses = mutableListOf<String>()
-                val args = mutableListOf<String>()
-                if (uri == Telephony.Sms.CONTENT_URI) {
-                    clauses.add("${Telephony.Sms.TYPE} = ?")
-                    args.add(Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
-                }
-                if (minTimestampMillis != null) {
-                    clauses.add("${Telephony.Sms.DATE} >= ?")
-                    args.add(minTimestampMillis.toString())
-                }
-                if (maxTimestampMillis != null) {
-                    clauses.add("${Telephony.Sms.DATE} <= ?")
-                    args.add(maxTimestampMillis.toString())
-                }
-                val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
-                val selectionArgs = args.takeIf { it.isNotEmpty() }?.toTypedArray()
+                val (selection, selectionArgs) = buildTimestampAwareSelection(
+                    includeInboxTypeFilter = (uri == Telephony.Sms.CONTENT_URI),
+                    minTimestampMillis = minTimestampMillis,
+                    maxTimestampMillis = maxTimestampMillis
+                )
                 context.contentResolver.query(
                     uri,
                     projection,
@@ -364,8 +392,7 @@ class SmsInboxReader(private val context: Context) {
                     if (effectiveTotal == 0) return@use
 
                     processedAnyUri = true
-                    onProgress(0, effectiveTotal, 0)
-                    val seenRawKeys = mutableSetOf<String>()
+                    onProgress(0, effectiveTotal.coerceAtLeast(rawRows.size), 0)
                     var cursorRead = 0
                     while (cursor.moveToNext() && cursorRead < effectiveTotal) {
                         cursorRead++
@@ -378,8 +405,7 @@ class SmsInboxReader(private val context: Context) {
                             runCatching {
                                 val sender = cursor.getString(addressIdx).orEmpty()
                                 val body = cursor.getString(bodyIdx).orEmpty()
-                                val rawTs = cursor.getLong(dateIdx)
-                                val timestamp = if (rawTs in 1_000_000_000L..9_999_999_999L) rawTs * 1000L else rawTs
+                                val timestamp = normalizeProviderTimestamp(cursor.getLong(dateIdx))
                                 val withinRange = (minTimestampMillis == null || timestamp >= minTimestampMillis) &&
                                     (maxTimestampMillis == null || timestamp <= maxTimestampMillis)
                                 val key = "$sender|$timestamp|${body.trim()}"
@@ -407,6 +433,7 @@ class SmsInboxReader(private val context: Context) {
             throw securityError ?: SecurityException("READ_SMS permission denied by system.")
         }
 
+        rawRows.sortBy { it.timestamp }
         parseSmsBatchesInParallel(
             rawRows = rawRows,
             existingSignatures = existingSignatures,
@@ -415,8 +442,65 @@ class SmsInboxReader(private val context: Context) {
             perBatchDelayMs = perBatchDelayMs,
             onProgress = onProgress,
             onBatchParsed = onBatchParsed,
-            onBalanceUpdatesParsed = onBalanceUpdatesParsed
+            onBalanceUpdatesParsed = onBalanceUpdatesParsed,
+            onStatsUpdated = onStatsUpdated
         )
+    }
+
+    /**
+     * Reads the most recent raw inbox SMS messages (newest first) for the in-app Test SMS Parser
+     * inspector so users can inspect real SMS from their phone and see why each was parsed or skipped.
+     */
+    suspend fun readRecentRawSms(limit: Int = 50): List<RawSmsRow> = withContext(Dispatchers.IO) {
+        val rows = mutableListOf<RawSmsRow>()
+        val seenKeys = mutableSetOf<String>()
+        val projection = arrayOf(
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.TYPE
+        )
+        val urisToTry = listOf(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            Telephony.Sms.CONTENT_URI
+        )
+        for (uri in urisToTry) {
+            if (rows.size >= limit) break
+            runCatching {
+                val selection = if (uri == Telephony.Sms.CONTENT_URI) {
+                    "${Telephony.Sms.TYPE} = ?"
+                } else {
+                    null
+                }
+                val args = if (uri == Telephony.Sms.CONTENT_URI) {
+                    arrayOf(Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+                } else {
+                    null
+                }
+                context.contentResolver.query(
+                    uri,
+                    projection,
+                    selection,
+                    args,
+                    "${Telephony.Sms.DATE} DESC"
+                )?.use { cursor ->
+                    val addressIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
+                    val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
+                    if (addressIdx < 0 || bodyIdx < 0 || dateIdx < 0) return@use
+                    while (cursor.moveToNext() && rows.size < limit) {
+                        val sender = cursor.getString(addressIdx).orEmpty().trim()
+                        val body = cursor.getString(bodyIdx).orEmpty().trim()
+                        val ts = normalizeProviderTimestamp(cursor.getLong(dateIdx))
+                        val key = "$sender|$ts|$body"
+                        if (sender.isNotBlank() && body.isNotBlank() && seenKeys.add(key)) {
+                            rows.add(RawSmsRow(sender = sender, body = body, timestamp = ts))
+                        }
+                    }
+                }
+            }
+        }
+        rows.sortedByDescending { it.timestamp }
     }
 
     /**
@@ -448,22 +532,11 @@ class SmsInboxReader(private val context: Context) {
         for (uri: Uri in urisToTry) {
             if (processedAnyUri) break
             try {
-                val clauses = mutableListOf<String>()
-                val args = mutableListOf<String>()
-                if (uri == Telephony.Sms.CONTENT_URI) {
-                    clauses.add("${Telephony.Sms.TYPE} = ?")
-                    args.add(Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
-                }
-                if (minTimestampMillis != null) {
-                    clauses.add("${Telephony.Sms.DATE} >= ?")
-                    args.add(minTimestampMillis.toString())
-                }
-                if (maxTimestampMillis != null) {
-                    clauses.add("${Telephony.Sms.DATE} <= ?")
-                    args.add(maxTimestampMillis.toString())
-                }
-                val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
-                val selectionArgs = args.takeIf { it.isNotEmpty() }?.toTypedArray()
+                val (selection, selectionArgs) = buildTimestampAwareSelection(
+                    includeInboxTypeFilter = (uri == Telephony.Sms.CONTENT_URI),
+                    minTimestampMillis = minTimestampMillis,
+                    maxTimestampMillis = maxTimestampMillis
+                )
                 context.contentResolver.query(
                     uri,
                     projection,
@@ -488,7 +561,7 @@ class SmsInboxReader(private val context: Context) {
 
                         val sender = cursor.getString(addressIdx).orEmpty()
                         val body = cursor.getString(bodyIdx).orEmpty()
-                        val timestamp = cursor.getLong(dateIdx)
+                        val timestamp = normalizeProviderTimestamp(cursor.getLong(dateIdx))
                         val withinRange = (minTimestampMillis == null || timestamp >= minTimestampMillis) &&
                             (maxTimestampMillis == null || timestamp <= maxTimestampMillis)
 
@@ -505,8 +578,9 @@ class SmsInboxReader(private val context: Context) {
                         val contentKey = buildSmsContentKey(body, timestamp)
                         val adjacentKeys = buildSmsAdjacentContentKeys(body, timestamp)
                         val normalizedBody = normalizeSmsBody(body)
+                        val refPart = parsed.reference.orEmpty().trim().uppercase(Locale.US)
                         val bodyIdentityKey = if (normalizedBody.length >= 15) {
-                            "${parsed.type.name}|${String.format(Locale.US, "%.2f", parsed.amount.toDouble())}|$normalizedBody"
+                            "${parsed.type.name}|${String.format(Locale.US, "%.2f", parsed.amount.toDouble())}|$refPart|$normalizedBody"
                         } else {
                             ""
                         }
@@ -617,7 +691,7 @@ class SmsInboxReader(private val context: Context) {
         )
     }
 
-    private fun evaluateAutoLearningForSms(
+    fun evaluateAutoLearningForSmsPreview(
         merchantTitle: String,
         parsed: ParsedTransaction,
         fallbackCategory: String,
@@ -628,7 +702,7 @@ class SmsInboxReader(private val context: Context) {
         val settings = LocalAccountSessionManager.autoLearningSettings.value
         val accounts = LocalAccountDataStore.getAllCachedAccounts()
         val txType = if (parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
-        val result = AutoLearningEngine.evaluateIncomingTransaction(
+        return AutoLearningEngine.evaluateIncomingTransaction(
             title = merchantTitle,
             type = txType,
             fallbackCategory = fallbackCategory,
@@ -637,6 +711,20 @@ class SmsInboxReader(private val context: Context) {
             rules = rules,
             userAccounts = accounts,
             settings = settings
+        )
+    }
+
+    private fun evaluateAutoLearningForSms(
+        merchantTitle: String,
+        parsed: ParsedTransaction,
+        fallbackCategory: String,
+        accountName: String
+    ): com.example.data.rules.RuleEvaluationResult {
+        val result = evaluateAutoLearningForSmsPreview(
+            merchantTitle = merchantTitle,
+            parsed = parsed,
+            fallbackCategory = fallbackCategory,
+            accountName = accountName
         )
         if ((result.appliedCategoryFromRule || result.appliedExcludeFromRule) && result.matchedRule != null) {
             LocalAccountSessionManager.recordRuleHit(context.applicationContext, result.matchedRule.id)
@@ -664,8 +752,51 @@ class SmsInboxReader(private val context: Context) {
         const val DEFAULT_PARALLEL_READER_THREADS = 6
         const val DEFAULT_PARALLEL_WRITER_THREADS = 6
         const val DEFAULT_SMS_BATCH_SIZE = 12
-        const val SLIDING_DEDUP_WINDOW_MS = 600_000L
+        const val SLIDING_DEDUP_WINDOW_MS = 120_000L
         private const val BOUNDARY_GRACE_MS = 90_000L
+
+        fun normalizeProviderTimestamp(rawTs: Long): Long {
+            return if (rawTs in 1_000_000_000L..9_999_999_999L) rawTs * 1000L else rawTs
+        }
+
+        /**
+         * Builds a SQL `WHERE` clause that handles both standard 13-digit millisecond timestamps AND
+         * OEM/SIM 10-digit second timestamps so rows stored in seconds are never dropped at SQL level.
+         */
+        fun buildTimestampAwareSelection(
+            includeInboxTypeFilter: Boolean,
+            minTimestampMillis: Long?,
+            maxTimestampMillis: Long?
+        ): Pair<String?, Array<String>?> {
+            val clauses = mutableListOf<String>()
+            val args = mutableListOf<String>()
+            if (includeInboxTypeFilter) {
+                clauses.add("${Telephony.Sms.TYPE} = ?")
+                args.add(Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+            }
+            if (minTimestampMillis != null && maxTimestampMillis != null) {
+                val minSec = (minTimestampMillis / 1000L).coerceAtLeast(0L)
+                val maxSec = (maxTimestampMillis / 1000L) + 1L
+                clauses.add("((${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} <= ?) OR (${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} <= ?))")
+                args.add(minTimestampMillis.toString())
+                args.add(maxTimestampMillis.toString())
+                args.add(minSec.toString())
+                args.add(maxSec.toString())
+            } else if (minTimestampMillis != null) {
+                val minSec = (minTimestampMillis / 1000L).coerceAtLeast(0L)
+                clauses.add("(${Telephony.Sms.DATE} >= ? OR (${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} <= 9999999999))")
+                args.add(minTimestampMillis.toString())
+                args.add(minSec.toString())
+            } else if (maxTimestampMillis != null) {
+                val maxSec = (maxTimestampMillis / 1000L) + 1L
+                clauses.add("(${Telephony.Sms.DATE} <= ? OR (${Telephony.Sms.DATE} >= 1000000000 AND ${Telephony.Sms.DATE} <= ?))")
+                args.add(maxTimestampMillis.toString())
+                args.add(maxSec.toString())
+            }
+            val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
+            val selectionArgs = args.takeIf { it.isNotEmpty() }?.toTypedArray()
+            return selection to selectionArgs
+        }
 
         fun normalizeSmsBody(body: String): String =
             body.trim().replace(Regex("\\s+"), " ").lowercase(Locale.US)
