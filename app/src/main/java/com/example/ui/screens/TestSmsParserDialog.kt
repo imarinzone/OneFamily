@@ -102,6 +102,11 @@ private data class SampleTestSms(
 
 private val SAMPLE_TEST_SMS_LIST = listOf(
     SampleTestSms(
+        label = "HDFC Card UPI",
+        sender = "AD-HDFCBK-S",
+        body = "Txn Rs.300.00\nOn HDFC Bank Card 5589\nAt *ky8k@pty \nby UPI 042364139744\nOn 06-12\nNot You?\nCall 18002586161/SMS BLOCK CC 5589 to 7308080808"
+    ),
+    SampleTestSms(
         label = "HDFC UPI",
         sender = "VM-HDFCBK-S",
         body = "Sent Rs.450.00\nFrom HDFC Bank A/C *4821\nTo Zomato Limited\nOn 14/05/26\nRef 613490812345"
@@ -276,8 +281,15 @@ fun TestSmsParserDialog(
                                     performHaptic()
                                     val clip = clipboardManager.getText()?.text.orEmpty().trim()
                                     if (clip.isNotBlank()) {
-                                        bodyInput = clip
-                                        if (senderInput.isBlank()) senderInput = "VM-BANKTX"
+                                        val bracketPrefix = Regex("""^\[([A-Za-z0-9\-_]{3,20})]\s*(.+)$""", RegexOption.DOT_MATCHES_ALL)
+                                            .matchEntire(clip)
+                                        if (bracketPrefix != null) {
+                                            senderInput = bracketPrefix.groupValues[1].trim()
+                                            bodyInput = bracketPrefix.groupValues[2].trim()
+                                        } else {
+                                            bodyInput = clip
+                                            if (senderInput.isBlank()) senderInput = "VM-BANKTX"
+                                        }
                                         activeTimestamp = System.currentTimeMillis()
                                         importedBanner = null
                                         currentReport = onDiagnoseSms(senderInput, bodyInput, activeTimestamp)

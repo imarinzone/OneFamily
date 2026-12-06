@@ -140,6 +140,10 @@ fun AccountDetailScreen(
     onEditTransaction: (ExpenseTransaction) -> Unit = {},
     onQuickChangeCategory: (ExpenseTransaction) -> Unit = {},
     onToggleExcludeTransaction: (ExpenseTransaction) -> Unit = {},
+    onLinkDuplicateTransaction: (ExpenseTransaction) -> Unit = {},
+    onUnlinkDuplicateTransaction: (ExpenseTransaction) -> Unit = {},
+    onLinkRefundTransaction: (ExpenseTransaction) -> Unit = {},
+    onUnlinkRefundTransaction: (ExpenseTransaction) -> Unit = {},
     onDeleteTransaction: (ExpenseTransaction) -> Unit = {}
 ) {
     val dimens = LocalAppDimens.current
@@ -994,6 +998,18 @@ fun AccountDetailScreen(
                         expense = tx,
                         currencySymbol = currencySymbol,
                         onToggleExcludeTransaction = { onToggleExcludeTransaction(tx) },
+                        onLinkDuplicate = { onLinkDuplicateTransaction(tx) },
+                        onUnlinkDuplicate = if (tx.hasLinkedDuplicate) {
+                            { onUnlinkDuplicateTransaction(tx) }
+                        } else {
+                            null
+                        },
+                        onLinkRefund = { onLinkRefundTransaction(tx) },
+                        onUnlinkRefund = if (tx.hasLinkedRefund || tx.isLinkedRefundCredit) {
+                            { onUnlinkRefundTransaction(tx) }
+                        } else {
+                            null
+                        },
                         onDelete = { onDeleteTransaction(tx) },
                         onEditTransaction = { onEditTransaction(tx) },
                         onQuickChangeCategory = { onQuickChangeCategory(tx) },

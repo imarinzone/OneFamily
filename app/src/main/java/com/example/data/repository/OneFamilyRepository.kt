@@ -1645,6 +1645,7 @@ class OneFamilyRepository(
             return@runCatching LocalAccountDataStore.linkDuplicateTransaction(primaryTx, duplicateTx)
         }
         val uid = requireUserId()
+        LocalAccountDataStore.cacheLinkedDuplicateSnapshot(primaryTx.id, duplicateTx)
         LocalAccountDataStore.getSmsMessageForTransaction(duplicateTx)?.let { dupSms ->
             val key = duplicateTx.smsSignature.ifBlank { duplicateTx.id }
             LocalAccountDataStore.cacheSmsMessage(
@@ -1704,6 +1705,67 @@ class OneFamilyRepository(
             notes = combinedNotes,
             updatedAt = com.google.firebase.Timestamp.now()
         )
+    }
+
+    /**
+     * Unlinks previously merged duplicate transaction(s) from [primaryTx], clearing duplicate
+     * metadata on [primaryTx] and restoring the unlinked duplicate transaction(s) back to storage.
+     */
+    suspend fun unlinkDuplicateTransaction(
+        primaryTx: ExpenseTransaction
+    ): Result<Pair<ExpenseTransaction, List<ExpenseTransaction>>> = runCatching {
+        if (isLocalMode(primaryTx.userId)) {
+            return@runCatching LocalAccountDataStore.unlinkDuplicateTransaction(primaryTx)
+        }
+        val uid = requireUserId()
+        val cleanedPrimary = LocalAccountDataStore.stripLinkedDuplicateArtifacts(primaryTx)
+        val primaryDocRef = if (primaryTx.visibility == "SHARED" && primaryTx.householdId.isNotBlank()) {
+            db.collection("households").document(primaryTx.householdId)
+                .collection("shared_expenses").document(primaryTx.id)
+        } else {
+            db.collection("users").document(uid)
+                .collection("personal_expenses").document(primaryTx.id)
+        }
+
+        try {
+            primaryDocRef.update(
+                mapOf(
+                    "linkedSmsSignatures" to emptyList<String>(),
+                    "tags" to cleanedPrimary.tags,
+                    "notes" to cleanedPrimary.notes,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, primaryDocRef.path)
+            throw e
+        }
+
+        val restoredDuplicates = LocalAccountDataStore.popOrReconstructLinkedDuplicates(primaryTx)
+            .filter { it.id != primaryTx.id }
+            .map { dup ->
+                val validId = dup.id
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                    .trim('_')
+                    .ifBlank { "restored_dup_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
+                    .take(120)
+                dup.copy(
+                    id = if (validId == primaryTx.id) "restored_${validId.take(110)}" else validId,
+                    userId = uid,
+                    userName = dup.userName.ifBlank { primaryTx.userName.ifBlank { "Me" } },
+                    memberUids = dup.memberUids.ifEmpty { primaryTx.memberUids.ifEmpty { listOf(uid) } },
+                    createdAt = null,
+                    updatedAt = null
+                )
+            }
+
+        for (dup in restoredDuplicates) {
+            restoreExpense(dup).getOrThrow()
+        }
+
+        cleanedPrimary to restoredDuplicates
     }
 
     /**
@@ -1864,6 +1926,45 @@ class OneFamilyRepository(
             updatedAt = com.google.firebase.Timestamp.now()
         )
         updatedOriginal to updatedRefund
+    }
+
+    /**
+     * Clears an orphaned refund offset on [originalExpense] when its linked refund credit was
+     * already deleted or is no longer present in the workspace.
+     */
+    suspend fun clearOrphanedRefundOffset(
+        originalExpense: ExpenseTransaction
+    ): Result<ExpenseTransaction> = runCatching {
+        if (isLocalMode(originalExpense.userId)) {
+            return@runCatching LocalAccountDataStore.clearOrphanedRefundOffset(originalExpense)
+        }
+        val uid = requireUserId()
+        val origRef = if (originalExpense.visibility == "SHARED" && originalExpense.householdId.isNotBlank()) {
+            db.collection("households").document(originalExpense.householdId)
+                .collection("shared_expenses").document(originalExpense.id)
+        } else {
+            db.collection("users").document(uid)
+                .collection("personal_expenses").document(originalExpense.id)
+        }
+        try {
+            origRef.update(
+                mapOf(
+                    "refundedAmount" to 0.0,
+                    "linkedRefundIds" to emptyList<String>(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, origRef.path)
+            throw e
+        }
+        originalExpense.copy(
+            refundedAmount = 0.0,
+            linkedRefundIds = emptyList(),
+            updatedAt = com.google.firebase.Timestamp.now()
+        )
     }
 
     // --- CATEGORY BUDGETS (PERSONAL & HOUSEHOLD SHARED) ---

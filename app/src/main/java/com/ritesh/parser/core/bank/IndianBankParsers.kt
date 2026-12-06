@@ -29,8 +29,19 @@ class HDFCBankParser : BankParser() {
             if (isValidMerchantName(cleaned)) return cleaned
         }
 
+        // HDFC Card / RuPay UPI multiline format:
+        // "Txn Rs.300.00\nOn HDFC Bank Card 5589\nAt *ky8k@pty \nby UPI 042364139744\nOn 06-12"
+        val multilineAt = Regex(
+            """(?m)^\s*At\s+([^\n\r]+?)(?:\r?\n|\s+by\s+UPI\b|\s+On\b|\s+Ref\b|$)""",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in multilineAt.findAll(sanitized)) {
+            val cleaned = cleanMerchantName(match.groupValues[1])
+            if (isValidMerchantName(cleaned)) return cleaned
+        }
+
         // HDFC Card format: "Rs 1,299.00 spent on HDFC Bank Card x4821 at AMAZON INDIA on..."
-        val cardAt = Regex("""\bat\s+([A-Za-z0-9\s&._'\-]+?)\s+on\s+[0-9]{1,2}""", RegexOption.IGNORE_CASE)
+        val cardAt = Regex("""\bat\s+([A-Za-z0-9*._\-@\s&']+?)\s+(?:by\s+upi\b|on\s+[0-9]{1,2})""", RegexOption.IGNORE_CASE)
         for (match in cardAt.findAll(sanitized)) {
             val cleaned = cleanMerchantName(match.groupValues[1])
             if (isValidMerchantName(cleaned)) return cleaned

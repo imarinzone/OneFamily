@@ -318,9 +318,17 @@ object BankParserFactory {
 
     fun inferPaymentMode(parsed: ParsedTransaction): String {
         val lower = parsed.smsBody.lowercase()
+        val hasExplicitUpiSignal = lower.contains("by upi") ||
+            lower.contains("via upi") ||
+            lower.contains("upi/") ||
+            lower.contains("upi:") ||
+            lower.contains("upi ref") ||
+            lower.contains("vpa") ||
+            Regex("""\bupi\s+[0-9]{6,}""").containsMatchIn(lower)
         return when {
+            hasExplicitUpiSignal -> "UPI"
             parsed.isFromCard || parsed.type == TransactionType.CREDIT -> "CARD"
-            lower.contains("upi") || lower.contains("vpa") -> "UPI"
+            lower.contains("upi") -> "UPI"
             parsed.bankName.contains("Paytm", ignoreCase = true) || lower.contains("wallet") -> "WALLET"
             else -> "BANK"
         }

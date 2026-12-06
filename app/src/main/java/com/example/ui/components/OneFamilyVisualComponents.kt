@@ -2931,6 +2931,7 @@ fun ExpenseTransactionItemCard(
     @Suppress("UNUSED_PARAMETER") onTogglePrivacy: () -> Unit = {},
     onToggleExcludeTransaction: () -> Unit = {},
     onLinkDuplicate: () -> Unit = {},
+    onUnlinkDuplicate: (() -> Unit)? = null,
     onDelete: () -> Unit = {},
     onEditTransaction: () -> Unit = {},
     onQuickChangeCategory: () -> Unit = {},
@@ -3356,25 +3357,45 @@ fun ExpenseTransactionItemCard(
                                 }
                             }
                         }
-                        if (expense.linkedSmsSignatures.isNotEmpty()) {
+                        if (expense.hasLinkedDuplicate) {
+                            val linkedCount = (expense.linkedSmsSignatures.size + 1).coerceAtLeast(2)
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                                modifier = Modifier.testTag("linked_sms_badge_${expense.id}")
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .then(
+                                        if (onUnlinkDuplicate != null) {
+                                            Modifier.clickable {
+                                                performHaptic()
+                                                onUnlinkDuplicate()
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("linked_sms_badge_${expense.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Link,
-                                        contentDescription = null,
+                                        imageVector = if (onUnlinkDuplicate != null) Icons.Default.LinkOff else Icons.Default.Link,
+                                        contentDescription = if (onUnlinkDuplicate != null) "Unlink duplicate transaction" else null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Linked (${expense.linkedSmsSignatures.size + 1} SMS)",
+                                        text = buildString {
+                                            if (expense.linkedSmsSignatures.isNotEmpty()) {
+                                                append("Linked ($linkedCount SMS)")
+                                            } else {
+                                                append("Linked Duplicate")
+                                            }
+                                            if (onUnlinkDuplicate != null) append(" · Unlink")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -3401,21 +3422,24 @@ fun ExpenseTransactionItemCard(
                                     .testTag("refunded_tx_badge_${expense.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Savings,
-                                        contentDescription = null,
+                                        imageVector = if (onUnlinkRefund != null) Icons.Default.LinkOff else Icons.Outlined.Savings,
+                                        contentDescription = if (onUnlinkRefund != null) "Unlink refund" else null,
                                         tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (expense.effectiveExpenseAmount() <= 0.009) {
-                                            "Fully Refunded"
-                                        } else {
-                                            "-${formatCurrency(expense.refundedAmount, currencySymbol)} refunded"
+                                        text = buildString {
+                                            if (expense.effectiveExpenseAmount() <= 0.009) {
+                                                append("Fully Refunded")
+                                            } else {
+                                                append("-${formatCurrency(expense.refundedAmount, currencySymbol)} refunded")
+                                            }
+                                            if (onUnlinkRefund != null) append(" · Unlink")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
@@ -3443,21 +3467,24 @@ fun ExpenseTransactionItemCard(
                                     .testTag("linked_refund_credit_badge_${expense.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.LinkOff,
-                                        contentDescription = null,
+                                        contentDescription = if (onUnlinkRefund != null) "Unlink refund" else null,
                                         tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (!linkedRefundOriginTitle.isNullOrBlank()) {
-                                            "Refund -> $linkedRefundOriginTitle"
-                                        } else {
-                                            "Linked Refund"
+                                        text = buildString {
+                                            if (!linkedRefundOriginTitle.isNullOrBlank()) {
+                                                append("Refund -> $linkedRefundOriginTitle")
+                                            } else {
+                                                append("Linked Refund")
+                                            }
+                                            if (onUnlinkRefund != null) append(" · Unlink")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
@@ -3541,6 +3568,7 @@ fun ExpenseTransactionItemCard(
                             )
                         }
 
+                        val hasAnyLink = expense.hasLinkedDuplicate || expense.hasLinkedRefund || expense.isLinkedRefundCredit
                         IconButton(
                             onClick = {
                                 performHaptic()
@@ -3553,8 +3581,12 @@ fun ExpenseTransactionItemCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Link,
-                                contentDescription = "Link Duplicate SMS / Transaction",
-                                tint = if (expense.linkedSmsSignatures.isNotEmpty()) {
+                                contentDescription = if (hasAnyLink) {
+                                    "Manage or Unlink Duplicate / Refund"
+                                } else {
+                                    "Link Duplicate / Refund Transaction"
+                                },
+                                tint = if (hasAnyLink) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)

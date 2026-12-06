@@ -908,6 +908,10 @@ fun OneFamilyMainShell(
                                             onEditTransaction = { editingTransaction = it },
                                             onQuickChangeCategory = { quickCategoryTransaction = it },
                                             onToggleExcludeTransaction = { viewModel.toggleTransactionExcluded(it) },
+                                            onLinkDuplicateTransaction = { linkingDuplicateTransaction = it },
+                                            onUnlinkDuplicateTransaction = { viewModel.unlinkDuplicate(it) },
+                                            onLinkRefundTransaction = { linkingRefundTransaction = it },
+                                            onUnlinkRefundTransaction = { viewModel.unlinkRefund(it) },
                                             onDeleteTransaction = { viewModel.deleteTransaction(it) }
                                         )
                                     }
@@ -956,6 +960,7 @@ fun OneFamilyMainShell(
                                         onToggleTransactionPrivacy = { viewModel.toggleTransactionPrivacy(it) },
                                         onToggleExcludeTransaction = { viewModel.toggleTransactionExcluded(it) },
                                         onLinkDuplicateTransaction = { linkingDuplicateTransaction = it },
+                                        onUnlinkDuplicateTransaction = { viewModel.unlinkDuplicate(it) },
                                         onDeleteTransaction = { viewModel.deleteTransaction(it) },
                                         onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() },
                                         onReviewRefundSuggestion = { suggestion ->
@@ -1085,6 +1090,7 @@ fun OneFamilyMainShell(
                                         onToggleTransactionPrivacy = { viewModel.toggleTransactionPrivacy(it) },
                                         onToggleExcludeTransaction = { viewModel.toggleTransactionExcluded(it) },
                                         onLinkDuplicateTransaction = { linkingDuplicateTransaction = it },
+                                        onUnlinkDuplicateTransaction = { viewModel.unlinkDuplicate(it) },
                                         onDeleteTransaction = { viewModel.deleteTransaction(it) },
                                         onUndoLastSwipeAction = { viewModel.undoLastSwipeAction() },
                                         onReviewRefundSuggestion = { suggestion ->
@@ -1429,6 +1435,15 @@ fun OneFamilyMainShell(
             }
             else -> null
         }
+        val duplicateSummaryLabel = if (txToEdit.hasLinkedDuplicate) {
+            if (txToEdit.linkedSmsSignatures.isNotEmpty()) {
+                "${txToEdit.linkedSmsSignatures.size + 1} alerts merged · Unlink to restore separate entries"
+            } else {
+                "Merged duplicate · Unlink to restore separate entry"
+            }
+        } else {
+            null
+        }
         val canLinkAsRefund = isIncomeEdit && !txToEdit.isLinkedRefundCredit
 
         EditTransactionDialog(
@@ -1445,6 +1460,15 @@ fun OneFamilyMainShell(
             onLinkDuplicate = {
                 editingTransaction = null
                 linkingDuplicateTransaction = txToEdit
+            },
+            duplicateSummaryLabel = duplicateSummaryLabel,
+            onUnlinkDuplicate = if (txToEdit.hasLinkedDuplicate) {
+                {
+                    viewModel.unlinkDuplicate(txToEdit)
+                    editingTransaction = null
+                }
+            } else {
+                null
             },
             refundSummaryLabel = refundSummaryLabel,
             canLinkRefund = canLinkAsRefund,
@@ -1534,6 +1558,14 @@ fun OneFamilyMainShell(
             },
             onConfirmLinkRefund = { refundTx, originalExpense ->
                 viewModel.linkRefundToExpense(refundTx, originalExpense)
+                linkingDuplicateTransaction = null
+            },
+            onUnlinkDuplicate = { tx ->
+                viewModel.unlinkDuplicate(tx)
+                linkingDuplicateTransaction = null
+            },
+            onUnlinkRefund = { tx ->
+                viewModel.unlinkRefund(tx)
                 linkingDuplicateTransaction = null
             }
         )

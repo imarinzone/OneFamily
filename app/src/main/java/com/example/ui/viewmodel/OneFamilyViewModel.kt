@@ -2919,6 +2919,27 @@ class OneFamilyViewModel(
     }
 
     /**
+     * Unlinks previously merged duplicate transaction(s) from [transaction], clearing duplicate
+     * metadata and restoring the unlinked transaction(s) back to the ledger.
+     */
+    fun unlinkDuplicate(transaction: ExpenseTransaction) {
+        if (!transaction.hasLinkedDuplicate) return
+        viewModelScope.launch {
+            repository.unlinkDuplicateTransaction(transaction)
+                .onSuccess { (_, restored) ->
+                    _statusBanner.value = if (restored.isNotEmpty()) {
+                        "Unlinked duplicate and restored ${restored.size} transaction${if (restored.size == 1) "" else "s"}."
+                    } else {
+                        "Cleared duplicate link on '${transaction.title}'."
+                    }
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.localizedMessage ?: "Could not unlink duplicate transaction."
+                }
+        }
+    }
+
+    /**
      * Evaluates whether a category budget or overall household budget has reached or exceeded its
      * threshold and dispatches an instant Firebase Cloud Messaging (FCM) push alert.
      */
@@ -3359,17 +3380,27 @@ class OneFamilyViewModel(
                 val linkedCredits = allTxs.filter {
                     it.id in transaction.linkedRefundIds || it.refundOfTransactionId == transaction.id
                 }
-                var currentOrig: ExpenseTransaction? = transaction
-                var hadError = false
-                for (credit in linkedCredits) {
-                    val res = repository.unlinkRefundFromExpense(credit, currentOrig)
-                    res.onSuccess { (updatedOrig, _) -> currentOrig = updatedOrig }
-                        .onFailure { hadError = true }
-                }
-                if (hadError) {
-                    _errorMessage.value = "Could not unlink all linked refunds."
+                if (linkedCredits.isEmpty()) {
+                    repository.clearOrphanedRefundOffset(transaction)
+                        .onSuccess {
+                            _statusBanner.value = "Cleared refund link and restored '${transaction.title}'."
+                        }
+                        .onFailure { err ->
+                            _errorMessage.value = err.localizedMessage ?: "Could not unlink refund."
+                        }
                 } else {
-                    _statusBanner.value = "Restored original spend for '${transaction.title}'."
+                    var currentOrig: ExpenseTransaction? = transaction
+                    var hadError = false
+                    for (credit in linkedCredits) {
+                        val res = repository.unlinkRefundFromExpense(credit, currentOrig)
+                        res.onSuccess { (updatedOrig, _) -> currentOrig = updatedOrig }
+                            .onFailure { hadError = true }
+                    }
+                    if (hadError) {
+                        _errorMessage.value = "Could not unlink all linked refunds."
+                    } else {
+                        _statusBanner.value = "Restored original spend for '${transaction.title}'."
+                    }
                 }
             }
         }

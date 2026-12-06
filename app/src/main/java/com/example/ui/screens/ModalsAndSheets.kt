@@ -439,6 +439,8 @@ private fun InteractiveReceiptSheet(
     saveTestTag: String,
     onDelete: (() -> Unit)? = null,
     onLinkDuplicate: (() -> Unit)? = null,
+    duplicateSummaryLabel: String? = null,
+    onUnlinkDuplicate: (() -> Unit)? = null,
     onEvaluateLearnedRules: ((title: String, type: String, fallbackCategory: String, accountName: String) -> RuleEvaluationResult)? = null,
     refundSummaryLabel: String? = null,
     canLinkRefund: Boolean = false,
@@ -1517,6 +1519,64 @@ private fun InteractiveReceiptSheet(
                             Spacer(modifier = Modifier.height(14.dp))
                             renderExcludeToggleCard()
 
+                            // 3a) Duplicate Link Card in Edit Mode (Unlink Duplicate)
+                            if (duplicateSummaryLabel != null && onUnlinkDuplicate != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("edit_tx_duplicate_link_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Link,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Duplicate Linked",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                            Text(
+                                                text = duplicateSummaryLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                performHaptic()
+                                                onUnlinkDuplicate()
+                                            },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("edit_tx_unlink_duplicate_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LinkOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Unlink")
+                                        }
+                                    }
+                                }
+                            }
+
                             // 3b) Cashback / Refund Link Card in Edit Mode
                             if (refundSummaryLabel != null || (canLinkRefund && onLinkRefund != null)) {
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -2206,6 +2266,8 @@ fun EditTransactionDialog(
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onLinkDuplicate: (() -> Unit)? = null,
+    duplicateSummaryLabel: String? = null,
+    onUnlinkDuplicate: (() -> Unit)? = null,
     refundSummaryLabel: String? = null,
     canLinkRefund: Boolean = false,
     onLinkRefund: (() -> Unit)? = null,
@@ -2294,6 +2356,8 @@ fun EditTransactionDialog(
         saveTestTag = "save_edited_transaction_button",
         onDelete = onDelete,
         onLinkDuplicate = onLinkDuplicate,
+        duplicateSummaryLabel = duplicateSummaryLabel,
+        onUnlinkDuplicate = onUnlinkDuplicate,
         refundSummaryLabel = refundSummaryLabel,
         canLinkRefund = canLinkRefund,
         onLinkRefund = onLinkRefund,
@@ -5034,7 +5098,9 @@ fun LinkDuplicateTransactionDialog(
     currencySymbol: String,
     onDismiss: () -> Unit,
     onConfirmLink: (primaryTx: ExpenseTransaction, duplicateTx: ExpenseTransaction) -> Unit,
-    onConfirmLinkRefund: (refundTx: ExpenseTransaction, originalExpense: ExpenseTransaction) -> Unit = { _, _ -> }
+    onConfirmLinkRefund: (refundTx: ExpenseTransaction, originalExpense: ExpenseTransaction) -> Unit = { _, _ -> },
+    onUnlinkDuplicate: ((ExpenseTransaction) -> Unit)? = null,
+    onUnlinkRefund: ((ExpenseTransaction) -> Unit)? = null
 ) {
     val dimens = LocalAppDimens.current
     val performHaptic = rememberAppHapticPerformer()
@@ -5175,6 +5241,135 @@ fun LinkDuplicateTransactionDialog(
                         }
 
                         ReceiptDashedDividerLine()
+
+                        // Existing link banner(s) so users can unlink an already-linked duplicate or refund in one tap
+                        if (sourceTransaction.hasLinkedDuplicate && onUnlinkDuplicate != null) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dialog_existing_duplicate_link_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Link,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Duplicate Already Linked",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = if (sourceTransaction.linkedSmsSignatures.isNotEmpty()) {
+                                                "${sourceTransaction.linkedSmsSignatures.size + 1} alerts merged · Unlink to restore separate entries"
+                                            } else {
+                                                "Merged duplicate · Unlink to restore separate entry"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            performHaptic()
+                                            onUnlinkDuplicate(sourceTransaction)
+                                        },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("dialog_unlink_duplicate_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LinkOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Unlink")
+                                    }
+                                }
+                            }
+                        }
+
+                        if ((sourceTransaction.hasLinkedRefund || sourceTransaction.isLinkedRefundCredit) && onUnlinkRefund != null) {
+                            val refundOriginTitle = remember(sourceTransaction.refundOfTransactionId, allTransactions) {
+                                sourceTransaction.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { originId ->
+                                    allTransactions.firstOrNull { it.id == originId }?.title
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.80f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dialog_existing_refund_link_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Savings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Refund Already Linked",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        Text(
+                                            text = when {
+                                                sourceTransaction.isLinkedRefundCredit && !refundOriginTitle.isNullOrBlank() ->
+                                                    "Linked to '$refundOriginTitle' · Unlink to restore both"
+                                                sourceTransaction.isLinkedRefundCredit ->
+                                                    "Linked refund credit · Unlink to restore income & spend"
+                                                else ->
+                                                    "Offset by ${formatCurrency(sourceTransaction.refundedAmount, currencySymbol)} · Unlink to restore full spend"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            performHaptic()
+                                            onUnlinkRefund(sourceTransaction)
+                                        },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("dialog_unlink_refund_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LinkOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Unlink")
+                                    }
+                                }
+                            }
+                        }
 
                         // Top Raw SMS Verification Panel: Full Original SMS + Full Selected Target SMS
                         Surface(

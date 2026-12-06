@@ -98,6 +98,8 @@ object CompiledPatterns {
 
     val REFERENCE_PATTERNS = listOf(
         Regex("""(?:UPI\s*Ref(?:\s*No\.?)?|Ref(?:\s*No\.?)?|RRN|UTR|txn\s*id|reference\s*no\.?|imps\s*ref)[\s:\-#]*([A-Za-z0-9]{6,22})""", RegexOption.IGNORE_CASE),
-        Regex("""UPI[:/\-]([0-9]{9,14})""", RegexOption.IGNORE_CASE)
+        Regex("""UPI[:/\-]([0-9]{9,14})""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:by|via)\s+UPI[\s:/\-]+([0-9]{9,16})\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bUPI\s+([0-9]{9,16})\b""", RegexOption.IGNORE_CASE)
     )
 }

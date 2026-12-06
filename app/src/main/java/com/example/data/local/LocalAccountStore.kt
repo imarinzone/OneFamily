@@ -1558,6 +1558,7 @@ object LocalAccountDataStore {
     private const val KEY_ACCOUNTS = "accounts_json"
     private const val KEY_SMS_RAW_MAP = "sms_raw_map_json"
     private const val KEY_PENDING_CLOUD_SYNC = "pending_cloud_sync_keys"
+    private const val KEY_LINKED_DUPLICATE_SNAPSHOTS = "linked_duplicate_snapshots_json"
 
     private val profilesFlow = MutableStateFlow<Map<String, UserProfile>>(emptyMap())
     private val householdsFlow = MutableStateFlow<Map<String, Household>>(emptyMap())
@@ -1573,6 +1574,7 @@ object LocalAccountDataStore {
     private val accountTimestampMap = mutableMapOf<String, Long>()
     private val accountBalanceTimestampMap = mutableMapOf<String, Long>()
     private val pendingCloudSyncKeys = mutableSetOf<String>()
+    private val linkedDuplicateSnapshots = mutableMapOf<String, MutableList<ExpenseTransaction>>()
 
     private var appContext: Context? = null
     private var loaded = false
@@ -1612,6 +1614,10 @@ object LocalAccountDataStore {
             accountsFlow.value = decodeAccounts(p.getString(KEY_ACCOUNTS, null))
             pendingCloudSyncKeys.clear()
             p.getStringSet(KEY_PENDING_CLOUD_SYNC, emptySet())?.let { pendingCloudSyncKeys.addAll(it) }
+            linkedDuplicateSnapshots.clear()
+            decodeLinkedDuplicateSnapshots(p.getString(KEY_LINKED_DUPLICATE_SNAPSHOTS, null)).forEach { (k, v) ->
+                linkedDuplicateSnapshots[k] = v.toMutableList()
+            }
             loaded = true
         }
     }
@@ -3112,6 +3118,8 @@ object LocalAccountDataStore {
     ): ExpenseTransaction = synchronized(storeLock) {
         require(primaryTx.id != duplicateTx.id) { "Cannot link a transaction to itself." }
 
+        cacheLinkedDuplicateSnapshot(primaryTx.id, duplicateTx)
+
         // Ensure duplicate's raw SMS is cached under its signature or ID if present in notes
         getSmsMessageForTransaction(duplicateTx)?.let { dupSms ->
             val key = duplicateTx.smsSignature.ifBlank { duplicateTx.id }
@@ -3163,6 +3171,237 @@ object LocalAccountDataStore {
         expensesFlow.value = updatedList
         saveExpenses(updatedList)
         return mergedPrimary
+    }
+
+    /**
+     * Persists a local snapshot of [duplicateTx] keyed by [primaryTxId] so that unlinking a
+     * merged duplicate restores the exact original transaction (even across app restarts or cloud sync).
+     */
+    fun cacheLinkedDuplicateSnapshot(
+        primaryTxId: String,
+        duplicateTx: ExpenseTransaction
+    ) = synchronized(storeLock) {
+        if (primaryTxId.isBlank() || duplicateTx.id.isBlank()) return@synchronized
+        val bucket = linkedDuplicateSnapshots.getOrPut(primaryTxId) { mutableListOf() }
+        bucket.removeAll { it.id == duplicateTx.id }
+        bucket.add(duplicateTx)
+        saveLinkedDuplicateSnapshots()
+    }
+
+    /**
+     * Removes duplicate-merge metadata (`linkedSmsSignatures`, `"linked-duplicate"` tag, and
+     * `[Linked Duplicate: ...]` note lines) from [tx].
+     */
+    fun stripLinkedDuplicateArtifacts(tx: ExpenseTransaction): ExpenseTransaction {
+        val cleanedTags = tx.tags
+            .filterNot { it.equals("linked-duplicate", ignoreCase = true) }
+            .distinct()
+            .take(10)
+        val cleanedNotes = tx.notes
+            .replace(Regex("""\[Linked Duplicate:[^\]]*]""", RegexOption.IGNORE_CASE), "")
+            .lines()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+            .take(500)
+        return tx.copy(
+            linkedSmsSignatures = emptyList(),
+            tags = cleanedTags,
+            notes = cleanedNotes,
+            updatedAt = Timestamp.now()
+        )
+    }
+
+    /**
+     * Pops cached duplicate snapshots for [primaryTx] or reconstructs them from linked raw SMS
+     * records / `[Linked Duplicate: Title • Account]` note markers when snapshots aren't present
+     * (e.g., duplicates merged before snapshot caching or on another device).
+     */
+    fun popOrReconstructLinkedDuplicates(primaryTx: ExpenseTransaction): List<ExpenseTransaction> = synchronized(storeLock) {
+        val safeId = { raw: String ->
+            raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                .trim('_')
+                .ifBlank { "restored_dup_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
+                .take(120)
+        }
+
+        // Tier 1: Exact cached snapshots saved when the duplicate was linked
+        val cached = linkedDuplicateSnapshots.remove(primaryTx.id)?.toList().orEmpty()
+        if (cached.isNotEmpty()) {
+            saveLinkedDuplicateSnapshots()
+            return@synchronized cached.map { snap ->
+                snap.copy(
+                    id = safeId(snap.id.ifBlank { "restored_dup_${UUID.randomUUID().toString().replace("-", "").take(12)}" }),
+                    createdAt = null,
+                    updatedAt = Timestamp.now()
+                )
+            }
+        }
+
+        // Tier 2: Re-parse linked raw SMS bodies (excluding primary's own SMS)
+        val primarySmsBody = getSmsMessageForTransaction(primaryTx)?.body?.trim().orEmpty()
+        val smsMap = smsRawMapFlow.value
+        val candidateRawRecords = mutableListOf<SmsRawRecord>()
+        primaryTx.linkedSmsSignatures.forEach { rawSig ->
+            val cleanSig = rawSig.removePrefix("sms_")
+            val rec = smsMap[rawSig] ?: smsMap[cleanSig]
+            if (rec != null &&
+                rec.body.trim() != primarySmsBody &&
+                candidateRawRecords.none { it.signature == rec.signature || it.body == rec.body }
+            ) {
+                candidateRawRecords.add(rec)
+            }
+        }
+        if (candidateRawRecords.isNotEmpty()) {
+            val parsedList = candidateRawRecords.mapNotNull { rec ->
+                val parsed = com.ritesh.parser.core.bank.BankParserFactory.parseSms(
+                    smsBody = rec.body,
+                    sender = rec.sender,
+                    timestamp = rec.timestamp.takeIf { it > 0L } ?: primaryTx.transactionDateMillis
+                )
+                val sigKey = rec.signature.ifBlank { "dup_${rec.body.hashCode()}" }
+                val restoredId = safeId("sms_$sigKey")
+                if (parsed != null && parsed.amount.toDouble() > 0.0) {
+                    val txType = if (parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
+                    val accountLabel = com.ritesh.parser.core.bank.BankParserFactory.formatAccountDisplayName(parsed)
+                        .ifBlank { primaryTx.accountName }
+                    val paymentMode = com.ritesh.parser.core.bank.BankParserFactory.inferPaymentMode(parsed)
+                    ExpenseTransaction(
+                        id = if (restoredId == primaryTx.id) safeId("restored_$restoredId") else restoredId,
+                        userId = primaryTx.userId,
+                        userName = primaryTx.userName,
+                        householdId = primaryTx.householdId,
+                        title = parsed.merchant?.takeIf { it.isNotBlank() } ?: primaryTx.title,
+                        amount = parsed.amount.toDouble(),
+                        type = txType,
+                        category = primaryTx.category,
+                        accountName = accountLabel,
+                        paymentMode = paymentMode,
+                        tags = emptyList(),
+                        notes = "",
+                        visibility = primaryTx.visibility,
+                        smsSignature = sigKey,
+                        linkedSmsSignatures = emptyList(),
+                        referenceNumber = parsed.reference.orEmpty(),
+                        isExcludedFromExpense = false,
+                        transactionDateMillis = rec.timestamp.takeIf { it > 0L } ?: primaryTx.transactionDateMillis,
+                        memberUids = primaryTx.memberUids,
+                        createdAt = null,
+                        updatedAt = Timestamp.now()
+                    )
+                } else {
+                    ExpenseTransaction(
+                        id = if (restoredId == primaryTx.id) safeId("restored_$restoredId") else restoredId,
+                        userId = primaryTx.userId,
+                        userName = primaryTx.userName,
+                        householdId = primaryTx.householdId,
+                        title = primaryTx.title,
+                        amount = primaryTx.amount,
+                        type = primaryTx.type,
+                        category = primaryTx.category,
+                        accountName = primaryTx.accountName,
+                        paymentMode = primaryTx.paymentMode,
+                        tags = emptyList(),
+                        notes = "",
+                        visibility = primaryTx.visibility,
+                        smsSignature = sigKey,
+                        linkedSmsSignatures = emptyList(),
+                        referenceNumber = "",
+                        isExcludedFromExpense = primaryTx.isExcludedFromExpense,
+                        transactionDateMillis = rec.timestamp.takeIf { it > 0L } ?: primaryTx.transactionDateMillis,
+                        memberUids = primaryTx.memberUids,
+                        createdAt = null,
+                        updatedAt = Timestamp.now()
+                    )
+                }
+            }
+            if (parsedList.isNotEmpty()) return@synchronized parsedList
+        }
+
+        // Tier 3: Reconstruct from `[Linked Duplicate: Title • Account]` note markers
+        val notePattern = Regex("""\[Linked Duplicate:\s*(.+?)\s*•\s*(.+?)]""", RegexOption.IGNORE_CASE)
+        val noteMatches = notePattern.findAll(primaryTx.notes).toList()
+        if (noteMatches.isNotEmpty()) {
+            val cleanSigs = primaryTx.linkedSmsSignatures
+                .filter { !it.startsWith("sms_") }
+                .ifEmpty { primaryTx.linkedSmsSignatures }
+            return@synchronized noteMatches.mapIndexed { idx, match ->
+                val dupTitle = match.groupValues.getOrNull(1)?.trim().orEmpty().ifBlank { primaryTx.title }
+                val dupAccount = match.groupValues.getOrNull(2)?.trim().orEmpty().ifBlank { primaryTx.accountName }
+                val dupSig = cleanSigs.getOrNull(idx).orEmpty()
+                val restoredId = safeId("restored_dup_${UUID.randomUUID().toString().replace("-", "").take(12)}")
+                ExpenseTransaction(
+                    id = restoredId,
+                    userId = primaryTx.userId,
+                    userName = primaryTx.userName,
+                    householdId = primaryTx.householdId,
+                    title = dupTitle.take(150),
+                    amount = primaryTx.amount,
+                    type = primaryTx.type,
+                    category = primaryTx.category,
+                    accountName = dupAccount.take(100),
+                    paymentMode = primaryTx.paymentMode,
+                    tags = emptyList(),
+                    notes = "",
+                    visibility = primaryTx.visibility,
+                    smsSignature = dupSig.take(200),
+                    linkedSmsSignatures = emptyList(),
+                    referenceNumber = "",
+                    isExcludedFromExpense = primaryTx.isExcludedFromExpense,
+                    transactionDateMillis = primaryTx.transactionDateMillis,
+                    memberUids = primaryTx.memberUids,
+                    createdAt = null,
+                    updatedAt = Timestamp.now()
+                )
+            }
+        }
+
+        emptyList()
+    }
+
+    /**
+     * Unlinks previously merged duplicate transaction(s) from [primaryTx], clearing duplicate link
+     * metadata on [primaryTx] and restoring each unlinked duplicate back into the transaction list.
+     */
+    fun unlinkDuplicateTransaction(
+        primaryTx: ExpenseTransaction
+    ): Pair<ExpenseTransaction, List<ExpenseTransaction>> = synchronized(storeLock) {
+        val currentExpenses = expensesFlow.value
+        val latestPrimary = currentExpenses.firstOrNull { it.id == primaryTx.id } ?: primaryTx
+        val cleanedPrimary = stripLinkedDuplicateArtifacts(latestPrimary)
+        val restoredDuplicates = popOrReconstructLinkedDuplicates(latestPrimary)
+            .filter { it.id != cleanedPrimary.id }
+
+        val restoredIds = restoredDuplicates.map { it.id }.toSet()
+        val updatedList = (
+            currentExpenses
+                .filterNot { it.id in restoredIds }
+                .map { if (it.id == cleanedPrimary.id) cleanedPrimary else it } +
+                restoredDuplicates
+            ).sortedByDescending { it.transactionDateMillis }
+
+        expensesFlow.value = updatedList
+        saveExpenses(updatedList)
+        cleanedPrimary to restoredDuplicates
+    }
+
+    /**
+     * Clears an orphaned refund offset on [originalExpense] when the linked refund credit no longer exists.
+     */
+    fun clearOrphanedRefundOffset(
+        originalExpense: ExpenseTransaction
+    ): ExpenseTransaction = synchronized(storeLock) {
+        val currentExpenses = expensesFlow.value
+        val latestOriginal = currentExpenses.firstOrNull { it.id == originalExpense.id } ?: originalExpense
+        val cleaned = latestOriginal.copy(
+            refundedAmount = 0.0,
+            linkedRefundIds = emptyList(),
+            updatedAt = Timestamp.now()
+        )
+        val updatedList = currentExpenses.map { if (it.id == cleaned.id) cleaned else it }
+        expensesFlow.value = updatedList
+        saveExpenses(updatedList)
+        cleaned
     }
 
     /**
@@ -3785,36 +4024,112 @@ object LocalAccountDataStore {
         }.getOrDefault(emptyMap())
     }
 
+    private fun expenseToJson(tx: ExpenseTransaction): JSONObject = JSONObject().apply {
+        put("id", tx.id)
+        put("userId", tx.userId)
+        put("userName", tx.userName)
+        put("householdId", tx.householdId)
+        put("title", tx.title)
+        put("amount", tx.amount)
+        put("type", tx.type)
+        put("category", tx.category)
+        put("accountName", tx.accountName)
+        put("paymentMode", tx.paymentMode)
+        put("tags", JSONArray(tx.tags))
+        put("notes", tx.notes)
+        put("visibility", tx.visibility)
+        put("smsSignature", tx.smsSignature)
+        put("linkedSmsSignatures", JSONArray(tx.linkedSmsSignatures))
+        put("referenceNumber", tx.referenceNumber)
+        put("isExcludedFromExpense", tx.isExcludedFromExpense)
+        put("refundedAmount", tx.refundedAmount)
+        put("linkedRefundIds", JSONArray(tx.linkedRefundIds))
+        put("refundOfTransactionId", tx.refundOfTransactionId)
+        put("transactionDateMillis", tx.transactionDateMillis)
+        put("memberUids", JSONArray(tx.memberUids))
+    }
+
+    private fun jsonToExpense(o: JSONObject): ExpenseTransaction {
+        val tags = mutableListOf<String>()
+        o.optJSONArray("tags")?.let { a ->
+            for (j in 0 until a.length()) tags.add(a.optString(j))
+        }
+        val linkedSmsSignatures = mutableListOf<String>()
+        o.optJSONArray("linkedSmsSignatures")?.let { a ->
+            for (j in 0 until a.length()) linkedSmsSignatures.add(a.optString(j))
+        }
+        val memberUids = mutableListOf<String>()
+        o.optJSONArray("memberUids")?.let { a ->
+            for (j in 0 until a.length()) memberUids.add(a.optString(j))
+        }
+        val linkedRefundIds = mutableListOf<String>()
+        o.optJSONArray("linkedRefundIds")?.let { a ->
+            for (j in 0 until a.length()) {
+                val rid = a.optString(j, "").trim()
+                if (rid.isNotBlank()) linkedRefundIds.add(rid)
+            }
+        }
+        val dateMillis = o.optLong("transactionDateMillis", System.currentTimeMillis())
+        return ExpenseTransaction(
+            id = o.optString("id", ""),
+            userId = o.optString("userId", ""),
+            userName = o.optString("userName", "Me"),
+            householdId = o.optString("householdId", ""),
+            title = o.optString("title", ""),
+            amount = o.optDouble("amount", 0.0),
+            type = o.optString("type", "EXPENSE"),
+            category = com.example.data.model.ExpenseCategories.normalizeCategory(o.optString("category", "Unknown")),
+            accountName = o.optString("accountName", "Cash"),
+            paymentMode = o.optString("paymentMode", "UPI"),
+            tags = tags,
+            notes = o.optString("notes", ""),
+            visibility = o.optString("visibility", "PERSONAL"),
+            smsSignature = o.optString("smsSignature", ""),
+            linkedSmsSignatures = linkedSmsSignatures,
+            referenceNumber = o.optString("referenceNumber", ""),
+            isExcludedFromExpense = o.optBoolean("isExcludedFromExpense", false),
+            refundedAmount = o.optDouble("refundedAmount", 0.0).coerceAtLeast(0.0),
+            linkedRefundIds = linkedRefundIds,
+            refundOfTransactionId = o.optString("refundOfTransactionId", ""),
+            transactionDateMillis = dateMillis,
+            memberUids = memberUids,
+            createdAt = Timestamp(Date(dateMillis)),
+            updatedAt = Timestamp.now()
+        )
+    }
+
+    private fun saveLinkedDuplicateSnapshots() {
+        val root = JSONObject()
+        linkedDuplicateSnapshots.forEach { (primaryId, list) ->
+            if (primaryId.isNotBlank() && list.isNotEmpty()) {
+                val arr = JSONArray()
+                list.forEach { arr.put(expenseToJson(it)) }
+                root.put(primaryId, arr)
+            }
+        }
+        prefs()?.edit()?.putString(KEY_LINKED_DUPLICATE_SNAPSHOTS, root.toString())?.apply()
+    }
+
+    private fun decodeLinkedDuplicateSnapshots(raw: String?): Map<String, List<ExpenseTransaction>> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = mutableMapOf<String, List<ExpenseTransaction>>()
+            root.keys().forEach { primaryId ->
+                val arr = root.optJSONArray(primaryId) ?: return@forEach
+                val items = mutableListOf<ExpenseTransaction>()
+                for (i in 0 until arr.length()) {
+                    items.add(jsonToExpense(arr.getJSONObject(i)))
+                }
+                if (items.isNotEmpty()) result[primaryId] = items
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
     private fun saveExpenses(list: List<ExpenseTransaction>) {
         val arr = JSONArray()
-        list.forEach { tx ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", tx.id)
-                    put("userId", tx.userId)
-                    put("userName", tx.userName)
-                    put("householdId", tx.householdId)
-                    put("title", tx.title)
-                    put("amount", tx.amount)
-                    put("type", tx.type)
-                    put("category", tx.category)
-                    put("accountName", tx.accountName)
-                    put("paymentMode", tx.paymentMode)
-                    put("tags", JSONArray(tx.tags))
-                    put("notes", tx.notes)
-                    put("visibility", tx.visibility)
-                    put("smsSignature", tx.smsSignature)
-                    put("linkedSmsSignatures", JSONArray(tx.linkedSmsSignatures))
-                    put("referenceNumber", tx.referenceNumber)
-                    put("isExcludedFromExpense", tx.isExcludedFromExpense)
-                    put("refundedAmount", tx.refundedAmount)
-                    put("linkedRefundIds", JSONArray(tx.linkedRefundIds))
-                    put("refundOfTransactionId", tx.refundOfTransactionId)
-                    put("transactionDateMillis", tx.transactionDateMillis)
-                    put("memberUids", JSONArray(tx.memberUids))
-                }
-            )
-        }
+        list.forEach { tx -> arr.put(expenseToJson(tx)) }
         prefs()?.edit()?.putString(KEY_EXPENSES, arr.toString())?.apply()
     }
 
@@ -3824,55 +4139,7 @@ object LocalAccountDataStore {
             val arr = JSONArray(raw)
             val list = mutableListOf<ExpenseTransaction>()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val tags = mutableListOf<String>()
-                o.optJSONArray("tags")?.let { a ->
-                    for (j in 0 until a.length()) tags.add(a.optString(j))
-                }
-                val linkedSmsSignatures = mutableListOf<String>()
-                o.optJSONArray("linkedSmsSignatures")?.let { a ->
-                    for (j in 0 until a.length()) linkedSmsSignatures.add(a.optString(j))
-                }
-                val memberUids = mutableListOf<String>()
-                o.optJSONArray("memberUids")?.let { a ->
-                    for (j in 0 until a.length()) memberUids.add(a.optString(j))
-                }
-                val linkedRefundIds = mutableListOf<String>()
-                o.optJSONArray("linkedRefundIds")?.let { a ->
-                    for (j in 0 until a.length()) {
-                        val rid = a.optString(j, "").trim()
-                        if (rid.isNotBlank()) linkedRefundIds.add(rid)
-                    }
-                }
-                val dateMillis = o.optLong("transactionDateMillis", System.currentTimeMillis())
-                list.add(
-                    ExpenseTransaction(
-                        id = o.optString("id", ""),
-                        userId = o.optString("userId", ""),
-                        userName = o.optString("userName", "Me"),
-                        householdId = o.optString("householdId", ""),
-                        title = o.optString("title", ""),
-                        amount = o.optDouble("amount", 0.0),
-                        type = o.optString("type", "EXPENSE"),
-                        category = com.example.data.model.ExpenseCategories.normalizeCategory(o.optString("category", "Unknown")),
-                        accountName = o.optString("accountName", "Cash"),
-                        paymentMode = o.optString("paymentMode", "UPI"),
-                        tags = tags,
-                        notes = o.optString("notes", ""),
-                        visibility = o.optString("visibility", "PERSONAL"),
-                        smsSignature = o.optString("smsSignature", ""),
-                        linkedSmsSignatures = linkedSmsSignatures,
-                        referenceNumber = o.optString("referenceNumber", ""),
-                        isExcludedFromExpense = o.optBoolean("isExcludedFromExpense", false),
-                        refundedAmount = o.optDouble("refundedAmount", 0.0).coerceAtLeast(0.0),
-                        linkedRefundIds = linkedRefundIds,
-                        refundOfTransactionId = o.optString("refundOfTransactionId", ""),
-                        transactionDateMillis = dateMillis,
-                        memberUids = memberUids,
-                        createdAt = Timestamp(Date(dateMillis)),
-                        updatedAt = Timestamp.now()
-                    )
-                )
+                list.add(jsonToExpense(arr.getJSONObject(i)))
             }
             list
         }.getOrDefault(emptyList())

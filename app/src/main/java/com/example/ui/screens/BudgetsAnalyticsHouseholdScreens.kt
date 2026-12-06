@@ -1917,6 +1917,7 @@ fun AllTransactionsScreen(
     onToggleTransactionPrivacy: (ExpenseTransaction) -> Unit = {},
     onToggleExcludeTransaction: (ExpenseTransaction) -> Unit = {},
     onLinkDuplicateTransaction: (ExpenseTransaction) -> Unit = {},
+    onUnlinkDuplicateTransaction: (ExpenseTransaction) -> Unit = {},
     onDeleteTransaction: (ExpenseTransaction) -> Unit = {},
     onUndoLastSwipeAction: () -> Unit = {},
     onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
@@ -2509,6 +2510,11 @@ fun AllTransactionsScreen(
                                     onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                     onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                     onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
+                                    onUnlinkDuplicate = if (expense.hasLinkedDuplicate) {
+                                        { onUnlinkDuplicateTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
                                     onDelete = { onDeleteTransaction(expense) },
                                     onEditTransaction = { onEditTransaction(expense) },
                                     onQuickChangeCategory = { onQuickChangeCategory(expense) },
@@ -2620,6 +2626,11 @@ fun AllTransactionsScreen(
                                     onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                     onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                     onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
+                                    onUnlinkDuplicate = if (expense.hasLinkedDuplicate) {
+                                        { onUnlinkDuplicateTransaction(expense) }
+                                    } else {
+                                        null
+                                    },
                                     onDelete = { onDeleteTransaction(expense) },
                                     onEditTransaction = { onEditTransaction(expense) },
                                     onQuickChangeCategory = { onQuickChangeCategory(expense) },
@@ -2829,6 +2840,11 @@ fun AllTransactionsScreen(
                                 onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                 onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                 onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
+                                onUnlinkDuplicate = if (expense.hasLinkedDuplicate) {
+                                    { onUnlinkDuplicateTransaction(expense) }
+                                } else {
+                                    null
+                                },
                                 onDelete = { onDeleteTransaction(expense) },
                                 onEditTransaction = { onEditTransaction(expense) },
                                 onQuickChangeCategory = { onQuickChangeCategory(expense) },

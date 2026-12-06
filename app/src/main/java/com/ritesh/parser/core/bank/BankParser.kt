@@ -145,7 +145,7 @@ abstract class BankParser {
         val expenseKeywords = listOf(
             "debited", "auto-debited", "auto debited", "spent", "paid", "withdrawn", "sent", "charged",
             "purchase", "deducted", "used at", "used for", "transferred to", "transferred from",
-            "dr ", "dr.", "trf to", "txn of", "transaction of", "payment of"
+            "dr ", "dr.", "trf to", "txn of", "txn rs", "txn inr", "txn ₹", "transaction of", "payment of"
         )
         val incomeKeywords = listOf(
             "credited", "received", "deposited", "refund", "cashback",
@@ -261,7 +261,7 @@ abstract class BankParser {
             // To / at / towards / VPA <Merchant>
             add(
                 Regex(
-                    """\b(?:to|at|towards|vpa|beneficiary|payee)\s+([A-Za-z0-9._\-@\s&'/]{2,42}?)(?:\s+on\b|\s+ref\b|\s+upi\b|\s+avl\b|\s+bal\b|\s+via\b|\.\s|\.$|$|\n)""",
+                    """\b(?:to|at|towards|vpa|beneficiary|payee)\s+([A-Za-z0-9*._\-@\s&'/]{2,42}?)(?:\s+by\s+upi\b|\s+on\b|\s+ref\b|\s+upi\b|\s+avl\b|\s+bal\b|\s+via\b|\.\s|\.$|$|\n)""",
                     RegexOption.IGNORE_CASE
                 )
             )
@@ -349,7 +349,7 @@ abstract class BankParser {
             "received", "deposited", "sent",
             "purchase", "refund", "deducted", "transferred", "trf to",
             "charged", "used at", "used for", "cashback",
-            "txn of", "transaction of", "payment of"
+            "txn of", "txn rs", "txn inr", "txn ₹", "transaction of", "payment of"
         )
         return transactionIndicators.any { cleanedLower.contains(it) }
     }
@@ -416,7 +416,8 @@ abstract class BankParser {
             "has been credited", "is credited", "credited to your", "credited to a/c",
             "credited with", "a/c credited",
             "spent on", "has been spent", "paid rs", "paid inr", "paid ₹",
-            "sent rs", "sent inr", "withdrawn from", "payment of rs", "payment of inr",
+            "sent rs", "sent inr", "txn rs", "txn inr", "txn ₹",
+            "withdrawn from", "payment of rs", "payment of inr",
             "received towards", "received in your", "successfully paid"
         )
 
@@ -451,19 +452,26 @@ abstract class BankParser {
     protected open fun detectIsCard(message: String): Boolean {
         val lower = message.lowercase()
         val cardIndicators = listOf(
-            "credit card", "debit card", "card ending", "card xx", "card x",
+            "credit card", "debit card", "bank card ", "card ending", "card xx", "card x",
             "card no", "cc ", "spent on card", "avl limit", "available limit", "curr limit"
         )
         return cardIndicators.any { lower.contains(it) }
     }
 
     protected open fun cleanMerchantName(merchant: String): String {
-        var cleaned = stripTrailingDisclaimers(merchant)
+        val stripped = stripTrailingDisclaimers(merchant).trim()
+        // Preserve masked UPI VPAs like "*ky8k@pty" cleanly as "ky8k@pty"
+        val maskedVpaMatch = Regex("""^\*([a-zA-Z0-9._\-]{2,32}@[a-zA-Z0-9._\-]{2,20})$""").matchEntire(stripped)
+        if (maskedVpaMatch != null) {
+            return maskedVpaMatch.groupValues[1].take(40)
+        }
+
+        var cleaned = stripped
             .replace(Regex("""@[a-zA-Z0-9._\-]+"""), "")
             .replace(Regex("""^(?:VPA|UPI|POS|IMPS|NEFT|RTGS|ACH|MMT|BY|TO|AT|FROM)[:/\-\s]+""", RegexOption.IGNORE_CASE), "")
             .replace(
                 Regex(
-                    """(?:\s+on|\s+ref|\s+upi|\s+avl|\s+bal|\s+not\s+you|\s+if\s+not|\s+call\s+[0-9]|\s+sms\s+block|\s+to\s+block|\s+to\s+dispute|\s+to\s+report|\s+do\s+not\s+share|\s+never\s+share).*$""",
+                    """(?:\s+by\s+upi|\s+on|\s+ref|\s+upi|\s+avl|\s+bal|\s+not\s+you|\s+if\s+not|\s+call\s+[0-9]|\s+sms\s+block|\s+to\s+block|\s+to\s+dispute|\s+to\s+report|\s+do\s+not\s+share|\s+never\s+share).*$""",
                     RegexOption.IGNORE_CASE
                 ),
                 ""

@@ -64,6 +64,11 @@ data class ExpenseTransaction(
 
     val isLinkedRefundCredit: Boolean
         get() = refundOfTransactionId.isNotBlank()
+
+    val hasLinkedDuplicate: Boolean
+        get() = linkedSmsSignatures.isNotEmpty() ||
+            tags.any { it.equals("linked-duplicate", ignoreCase = true) } ||
+            notes.contains("[Linked Duplicate:", ignoreCase = true)
 }
 
 @IgnoreExtraProperties
