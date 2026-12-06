@@ -91,8 +91,11 @@ object TransactionNotificationHelper {
 
     private fun resolveActiveAlertUid(context: Context): String {
         val appContext = context.applicationContext
+        com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(appContext)
         val localUid = LocalAccountSessionManager.getCurrentUser(appContext)?.uid
-        val firebaseUid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        val firebaseUid = runCatching {
+            com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).currentUser?.uid
+        }.getOrNull()
         return (localUid ?: firebaseUid).orEmpty().ifBlank { "default" }
     }
 
@@ -949,8 +952,11 @@ object TransactionNotificationHelper {
         val fcmSettings = LocalAccountSessionManager.fcmPushSettings.value
         if (!fcmSettings.isSubCategoryEnabled(period.subCategory) && !forceNotify) return
 
+        com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(appContext)
         val activeUid = LocalAccountSessionManager.getCurrentUser(appContext)?.uid
-            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+            ?: runCatching {
+                com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).currentUser?.uid
+            }.getOrNull()
             ?: LocalAccountSessionManager.DEFAULT_TEST_UID
         val profile = LocalAccountDataStore.getUserProfileOnce(activeUid)
         val householdId = profile?.activeHouseholdId.orEmpty()
@@ -1039,8 +1045,11 @@ object TransactionNotificationHelper {
         LocalAccountSessionManager.ensureInitialized(appContext)
         LocalAccountDataStore.ensureInitialized(appContext)
 
+        com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(appContext)
         val localUser = LocalAccountSessionManager.getCurrentUser(appContext)
-        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        val firebaseUser = runCatching {
+            com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).currentUser
+        }.getOrNull()
         val activeUid = localUser?.uid ?: firebaseUser?.uid
         if (activeUid.isNullOrBlank()) return@withLock
         val isFirebaseBacked = firebaseUser != null &&
@@ -1319,7 +1328,10 @@ object TransactionNotificationHelper {
             LocalAccountSessionManager.ensureInitialized(appContext)
             LocalAccountDataStore.ensureInitialized(appContext)
 
-            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(appContext)
+            val firebaseUser = runCatching {
+                com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).currentUser
+            }.getOrNull()
             val localUser = LocalAccountSessionManager.getCurrentUser(appContext)
             val isFirebaseBacked = firebaseUser != null
             val activeUid = firebaseUser?.uid ?: localUser?.uid ?: return@withLock
@@ -1375,7 +1387,10 @@ class NotificationCategoryActionReceiver : BroadcastReceiver() {
         if (expenseId.isBlank() || newCategory.isBlank()) return
         LocalAccountSessionManager.ensureInitialized(context.applicationContext)
         LocalAccountDataStore.ensureInitialized(context.applicationContext)
-        val hasSession = runCatching { Firebase.auth.currentUser }.getOrNull() != null ||
+        com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(context.applicationContext)
+        val hasSession = runCatching {
+            com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(context.applicationContext).currentUser
+        }.getOrNull() != null ||
             LocalAccountSessionManager.getCurrentUser(context) != null
         if (!hasSession) return
 
@@ -1417,7 +1432,10 @@ class IncomingSmsBroadcastReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         LocalAccountSessionManager.ensureInitialized(appContext)
         LocalAccountDataStore.ensureInitialized(appContext)
-        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        com.example.data.selfhost.SelfHostFirebaseProvider.ensureInitialized(appContext)
+        val firebaseUser = runCatching {
+            com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).currentUser
+        }.getOrNull()
         val localUser = LocalAccountSessionManager.getCurrentUser(appContext)
         if (firebaseUser == null && localUser == null) return
 

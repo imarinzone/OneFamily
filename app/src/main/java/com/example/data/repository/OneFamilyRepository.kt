@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
 import com.example.data.local.LocalAccountDataStore
 import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.CategoryBudget
@@ -10,9 +9,8 @@ import com.example.data.model.FinancialAccount
 import com.example.data.model.Household
 import com.example.data.model.HouseholdCodeIndex
 import com.example.data.model.UserProfile
+import com.example.data.selfhost.SelfHostFirebaseProvider
 import com.example.data.sms.SmsCandidate
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -44,11 +42,10 @@ class OneFamilyRepository(
     constructor(db: FirebaseFirestore) : this({ db }, allowLocalMode = false)
 
     constructor(context: Context) : this({
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        SelfHostFirebaseProvider.getFirestore(context.applicationContext)
     }, allowLocalMode = true) {
         appContext = context.applicationContext
+        SelfHostFirebaseProvider.ensureInitialized(context.applicationContext)
         LocalAccountSessionManager.ensureInitialized(context.applicationContext)
         LocalAccountDataStore.ensureInitialized(context.applicationContext)
     }
@@ -57,7 +54,7 @@ class OneFamilyRepository(
         get() = dbProvider()
 
     private val currentFirebaseUser
-        get() = runCatching { Firebase.auth.currentUser }.getOrNull()
+        get() = runCatching { SelfHostFirebaseProvider.getAuth(appContext).currentUser }.getOrNull()
 
     fun isLocalModePublic(userIdHint: String? = null): Boolean = isLocalMode(userIdHint)
 

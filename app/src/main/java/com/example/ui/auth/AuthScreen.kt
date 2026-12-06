@@ -96,8 +96,9 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
 import com.example.data.local.LocalAccountSessionManager
+import com.example.data.selfhost.FirebaseBackendMode
+import com.example.data.selfhost.SelfHostFirebaseProvider
 import com.example.ui.components.ReceiptDashedDividerLine
 import com.example.ui.components.ReceiptTicketCard
 import com.example.ui.components.SquircleIconBadge
@@ -109,9 +110,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -129,9 +128,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun resolveDefaultWebClientId(context: Context): String? {
-    return runCatching { context.getString(R.string.default_web_client_id) }
-        .getOrNull()
-        ?.takeIf { it.isNotBlank() }
+    SelfHostFirebaseProvider.ensureInitialized(context)
+    return SelfHostFirebaseProvider.getWebClientId(context)
 }
 
 fun attemptAutoSignIn(
@@ -141,6 +139,7 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    SelfHostFirebaseProvider.ensureInitialized(context)
     LocalAccountSessionManager.ensureInitialized(context)
     val localUser = LocalAccountSessionManager.getCurrentUser(context)
     if (localUser != null) {
@@ -149,14 +148,15 @@ fun attemptAutoSignIn(
         return
     }
 
-    val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+    val activeAuth = runCatching { SelfHostFirebaseProvider.getAuth(context) }.getOrNull()
+    val firebaseUser = activeAuth?.currentUser
     if (firebaseUser != null) {
         scope.launch {
             val reloadResult = runCatching { firebaseUser.reload().await() }
-            val refreshedUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val refreshedUser = runCatching { SelfHostFirebaseProvider.getAuth(context).currentUser }.getOrNull()
             if (reloadResult.isFailure && refreshedUser == null) {
                 runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
-                runCatching { Firebase.auth.signOut() }
+                runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
                 onUnauthenticated()
             } else if (refreshedUser != null) {
                 LocalAccountSessionManager.prepareUserLoginAfterAuth(
@@ -196,8 +196,9 @@ fun attemptAutoSignIn(
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
-                Firebase.auth.signInWithCredential(authCredential).await()
-                val signedIn = runCatching { Firebase.auth.currentUser }.getOrNull()
+                val authInstance = SelfHostFirebaseProvider.getAuth(context)
+                authInstance.signInWithCredential(authCredential).await()
+                val signedIn = runCatching { authInstance.currentUser }.getOrNull()
                 if (signedIn != null) {
                     LocalAccountSessionManager.prepareUserLoginAfterAuth(
                         context = context,
@@ -257,8 +258,9 @@ fun onGoogleSignInClicked(
                 val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
                 LocalAccountSessionManager.signOut(context)
-                Firebase.auth.signInWithCredential(authCredential).await()
-                val signedIn = runCatching { Firebase.auth.currentUser }.getOrNull()
+                val authInstance = SelfHostFirebaseProvider.getAuth(context)
+                authInstance.signInWithCredential(authCredential).await()
+                val signedIn = runCatching { authInstance.currentUser }.getOrNull()
                 if (signedIn != null) {
                     LocalAccountSessionManager.prepareUserLoginAfterAuth(
                         context = context,
@@ -274,14 +276,14 @@ fun onGoogleSignInClicked(
             val msg = e.message.orEmpty()
             Log.w(TAG, "Google Sign-In cancelled or dismissed: $msg", e)
             if (msg.contains("28444") || msg.contains("Developer console", ignoreCase = true) || msg.contains("10:")) {
-                onAuthError("Google Sign-In configuration error ($msg). You can sign in directly with your email (e.g. arindamzipper@gmail.com) and password in the form above.")
+                onAuthError("Google Sign-In configuration error ($msg). If self-hosting, verify this APK's SHA-1 fingerprint is registered in your Firebase Console (open 'Use Your Own Firebase' below to copy it), or continue in offline local mode above.")
             } else {
                 onAuthCancelled()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
             val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "No Google account credential available on this device."
-            onAuthError("Google Sign-In failed: $detail You can also enter your email & password in the form above to sign in immediately.")
+            onAuthError("Google Sign-In failed: $detail You can also check your Self-Host Firebase setup or sign in offline above.")
         }
     }
 }
@@ -304,7 +306,7 @@ fun signOut(
             } finally {
                 withContext(Dispatchers.Main) {
                     LocalAccountSessionManager.signOut(appContext)
-                    runCatching { Firebase.auth.signOut() }
+                    runCatching { SelfHostFirebaseProvider.getAuth(appContext).signOut() }
                     onSignOutComplete()
                 }
             }
@@ -315,12 +317,15 @@ fun signOut(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onOpenSelfHostSetup: () -> Unit = {},
+    statusBannerMessage: String? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     val currentThemeMode by LocalAccountSessionManager.themeMode.collectAsStateWithLifecycle()
+    val backendState by SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
     val performHaptic = rememberAppHapticPerformer()
 
     var isLoading by remember { mutableStateOf(false) }
@@ -332,7 +337,8 @@ fun AuthScreen(
     var isCreateAccountMode by rememberSaveable { mutableStateOf(false) }
     var showPassword by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(backendState.generation) {
+        SelfHostFirebaseProvider.ensureInitialized(context)
         LocalAccountSessionManager.ensureInitialized(context)
         attemptAutoSignIn(
             context = context,
@@ -390,7 +396,7 @@ fun AuthScreen(
                     )
                 }
                 result.onSuccess {
-                    runCatching { Firebase.auth.signOut() }
+                    runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
                     onAuthSuccess()
                 }.onFailure { err ->
                     errorMessage = err.localizedMessage ?: "Login failed."
@@ -490,6 +496,24 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            if (!statusBannerMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Text(
+                        text = statusBannerMessage,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
             if (errorMessage != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -569,7 +593,7 @@ fun AuthScreen(
                                         rawPassword = LocalAccountSessionManager.DEFAULT_TEST_PASSWORD
                                     )
                                     res.onSuccess {
-                                        runCatching { Firebase.auth.signOut() }
+                                        runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
                                         onAuthSuccess()
                                     }.onFailure { errorMessage = it.localizedMessage }
                                 }
@@ -630,7 +654,7 @@ fun AuthScreen(
                                         rawPassword = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_PASSWORD
                                     )
                                     res.onSuccess {
-                                        runCatching { Firebase.auth.signOut() }
+                                        runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
                                         onAuthSuccess()
                                     }.onFailure { errorMessage = it.localizedMessage }
                                 }
@@ -807,6 +831,49 @@ fun AuthScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    val backendSummaryLabel = when (backendState.mode) {
+                        FirebaseBackendMode.IN_APP_CUSTOM ->
+                            "Self-Hosted: ${backendState.projectId} · ${backendState.firestoreDatabaseId}"
+                        FirebaseBackendMode.BUILD_TIME_CUSTOM ->
+                            "Custom Build: ${backendState.projectId.ifBlank { "Firebase" }} · ${backendState.firestoreDatabaseId}"
+                        FirebaseBackendMode.DEFAULT_BUNDLED ->
+                            "Use Your Own Firebase (Self-Host)"
+                    }
+                    Surface(
+                        onClick = {
+                            performHaptic()
+                            onOpenSelfHostSetup()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (backendState.isSelfHosted) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_self_host_setup_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = backendSummaryLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (backendState.isSelfHosted) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
                             )
                         }
                     }

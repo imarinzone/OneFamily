@@ -23,6 +23,16 @@ One Family is an open-source Android app for tracking personal and household fin
 - Receive local notifications for incoming SMS and spend summaries where Android permissions and device capabilities allow it.
 - Run a mock-user flow in debug builds with realistic sample accounts and transaction history.
 - Record local stability diagnostics and apply defensive guardrails around SMS parsing, persistence, and responsive typography.
+- **Self-Host on Your Own Firebase**: Connect to your own private Firebase project and custom named Firestore database via either repository self-hosting (GitHub Actions / CLI) or in-app `google-services.json` import.
+
+## Self-Hosting (Bring Your Own Firebase)
+
+Want to run One Family on your own private Firebase account? Follow the complete step-by-step guide in **[`SELF_HOSTING.md`](SELF_HOSTING.md)**.
+
+It supports:
+1. **Zero-Code GitHub Actions APK Builder** (`.github/workflows/self-host-build.yml`) — fork, add `GOOGLE_SERVICES_JSON` and `FIRESTORE_DATABASE_ID` secrets, and download your ready-to-install APK.
+2. **In-App Bring-Your-Own-Firebase** — install a prebuilt APK, tap **Use Your Own Firebase** on the Sign-In screen (or **Settings → Account**), copy the live APK SHA-1 fingerprint, import your `google-services.json`, and enter your custom named Firestore database ID.
+3. **Interactive CLI Setup Wizard** (`scripts/setup-self-host.sh` / `scripts/setup-self-host.ps1`) — validates `google-services.json`, configures `.env` & `firebase.selfhost.json`, prints SHA-1/SHA-256 fingerprints, and deploys `firestore.rules` to your custom named database.
 
 ## Screens and workflows
 
@@ -91,30 +101,30 @@ Replace `<repository-url>` with the URL of your fork or the canonical repository
 
 ### 2. Configure Firebase
 
-The app uses Firebase Auth and Cloud Firestore. For a real Firebase project:
+The app uses Firebase Auth (Google Sign-In) and a named Cloud Firestore database, alongside Offline Local Mode. For a complete self-hosting walkthrough (including GitHub Actions cloud builds and in-app configuration), see **[`SELF_HOSTING.md`](SELF_HOSTING.md)**.
 
-1. Create or select a Firebase project.
-2. Register an Android app using the application ID from `app/build.gradle.kts`:
-   `com.aistudio.onefamily.xpqrmk`.
-3. Download `google-services.json` and place it in `app/google-services.json`.
-4. Enable the Firebase Authentication providers you intend to use.
-5. Create the Firestore database and deploy the checked-in rules:
+Quick local setup:
+
+1. Create a Firebase project, enable **Google Sign-In**, and create a custom named Firestore database (e.g. `onefamily-prod`).
+2. Register an Android app using package name `com.aistudio.onefamily.xpqrmk` and your signing SHA-1.
+3. Download `google-services.json` to `app/google-services.json` (see [`app/google-services.json.example`](app/google-services.json.example)).
+4. Run the interactive setup wizard to configure `.env` (`FIRESTORE_DATABASE_ID`) and deploy [`firestore.rules`](firestore.rules):
 
    ```bash
-   firebase deploy --only firestore:rules
+   ./scripts/setup-self-host.sh   # macOS / Linux
+   # or on Windows PowerShell:
+   .\scripts\setup-self-host.ps1
    ```
 
-`google-services.json` contains project-specific configuration and must not be committed unless the project explicitly chooses to publish it. Use a local copy for development. The Gradle configuration warns when the file is missing, which allows parts of the project to compile without a Firebase application configuration.
+`google-services.json` contains project-specific configuration and should not be committed to public forks.
 
-### 3. Optional secrets
+### 3. Optional environment settings
 
-The Secrets Gradle Plugin reads `.env` and uses `.env.example` as its template. Do not commit `.env` or real credentials.
+The build supports overriding your custom named Firestore database ID via `.env` (`FIRESTORE_DATABASE_ID=...`), environment variable, or `-PFIRESTORE_DATABASE_ID=...`. Do not commit `.env` or real credentials.
 
 ```bash
 cp .env.example .env
 ```
-
-The current example contains an optional `GEMINI_API_KEY` placeholder for AI Studio workflows. Gemini integration is not an enabled runtime dependency in the current app build; do not add a key unless you also implement and review the corresponding feature.
 
 ### 4. Build and install
 
@@ -170,16 +180,24 @@ Tests are under `app/src/test` and `app/src/androidTest`. Firestore rules tests 
 
 ```text
 .
+├── .github/workflows/
+│   ├── self-host-build.yml       # Turnkey GitHub Actions APK builder for self-hosters
+│   └── release.yml               # Release APK builder (also honors self-host secrets)
 ├── app/
+│   ├── google-services.json.example
 │   └── src/main/java/com/example/
-│       ├── data/                 # local storage, repositories, SMS, CSV export
+│       ├── data/                 # local storage, repositories, selfhost provider, SMS, CSV export
 │       ├── ritesh/parser/        # bank and UPI message parsers
-│       └── ui/                   # Compose screens, components, theme, ViewModels
-├── firestore.rules               # Firestore validation and authorization rules
-├── firestore.test.js              # Firestore rules tests
-├── firebase.json                  # Emulator and rules configuration
-├── gradle/libs.versions.toml      # Dependency and plugin versions
-└── .env.example                   # Safe local-secrets template
+│       └── ui/                   # Compose screens, SelfHostSetupScreen, theme, ViewModels
+├── scripts/
+│   ├── setup-self-host.sh        # Interactive macOS/Linux self-hosting setup script
+│   └── setup-self-host.ps1       # Interactive Windows PowerShell self-hosting setup script
+├── SELF_HOSTING.md               # Complete step-by-step self-hosting & BYO Firebase guide
+├── firestore.rules               # Zero-trust Firestore validation and authorization rules
+├── firestore.test.js             # Firestore rules tests
+├── firebase.json                 # Emulator and rules configuration
+├── gradle/libs.versions.toml     # Dependency and plugin versions
+└── .env.example                  # Safe local-environment template
 ```
 
 ## Privacy and security

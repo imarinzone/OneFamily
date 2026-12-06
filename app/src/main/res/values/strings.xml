@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">One Family</string>
+    <string name="self_host_title">Self-Host Firebase</string>
+    <string name="self_host_use_own_firebase">Use Your Own Firebase</string>
+    <string name="self_host_import_json">Import google-services.json</string>
+    <string name="self_host_test_connection">Test Connection</string>
+    <string name="self_host_save_and_switch">Save &amp; Switch Backend</string>
+    <string name="self_host_reset_default">Reset to Default Firebase</string>
+    <string name="self_host_copied_feedback">Copied to clipboard</string>
 </resources>

@@ -24,6 +24,30 @@ android {
 
     val hideMockUserLogin = System.getenv("HIDE_MOCK_USER_LOGIN").equals("true", ignoreCase = true)
     buildConfigField("boolean", "SHOW_MOCK_USER_LOGIN", (!hideMockUserLogin).toString())
+
+    val dotEnvFirestoreDatabaseId = run {
+      val envFile = file("${rootDir}/.env")
+      if (envFile.exists()) {
+        envFile.readLines()
+          .map { it.trim() }
+          .firstOrNull { it.startsWith("FIRESTORE_DATABASE_ID=") }
+          ?.substringAfter("=")
+          ?.trim()
+          ?.trim('"', '\'')
+          .orEmpty()
+      } else {
+        ""
+      }
+    }
+    val envFirestoreDatabaseId = (
+      project.findProperty("FIRESTORE_DATABASE_ID")?.toString()
+        ?: System.getenv("FIRESTORE_DATABASE_ID")
+        ?: dotEnvFirestoreDatabaseId
+    ).trim()
+    val escapedFirestoreDatabaseId = envFirestoreDatabaseId
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"$escapedFirestoreDatabaseId\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -95,6 +119,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("FIRESTORE_DATABASE_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

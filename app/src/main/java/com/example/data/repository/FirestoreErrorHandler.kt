@@ -1,7 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
-import com.google.firebase.auth.FirebaseAuth
+import com.example.data.selfhost.SelfHostFirebaseProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -23,7 +23,7 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         ?: exception
 
     val auth = try {
-        FirebaseAuth.getInstance()
+        SelfHostFirebaseProvider.getAuth()
     } catch (_: Exception) {
         null
     }

@@ -3764,7 +3764,10 @@ class OneFamilyViewModel(
                 )
 
                 // 4. Delete the Firebase Auth account if backed by Firebase Authentication
-                val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                val activeAuth = runCatching {
+                    com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext)
+                }.getOrNull()
+                val firebaseUser = activeAuth?.currentUser
                 if (firebaseUser != null && firebaseUser.uid == uid) {
                     try {
                         withTimeoutOrNull(6_000L) {
@@ -3774,7 +3777,7 @@ class OneFamilyViewModel(
                         val activityCtx = context.findHostActivity()
                         if (activityCtx != null) {
                             val clientId = runCatching {
-                                appContext.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+                                com.example.data.selfhost.SelfHostFirebaseProvider.getWebClientId(appContext)
                             }.getOrNull()
                             if (clientId != null) {
                                 runCatching {
@@ -3822,7 +3825,9 @@ class OneFamilyViewModel(
                     }
                     LocalAccountSessionManager.signOut(appContext)
                     withContext(Dispatchers.Main) {
-                        runCatching { Firebase.auth.signOut() }
+                        runCatching {
+                            com.example.data.selfhost.SelfHostFirebaseProvider.getAuth(appContext).signOut()
+                        }
                         _isDeletingAccount.value = false
                         deleteAccountJob = null
                         if (completedNormally) {

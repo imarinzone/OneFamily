@@ -19,3 +19,5 @@ debug.keystore
 my-upload-key.jks
 release-assets/
 *-debug.log
+firebase.selfhost.json
+

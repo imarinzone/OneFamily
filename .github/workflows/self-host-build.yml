@@ -1,0 +1,291 @@
+name: Self-Host One Family APK Builder
+
+on:
+  push:
+    tags:
+      - 'selfhost-*'
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'APK build variant (debug works without a custom keystore; release requires KEYSTORE_BASE64 or generates a one-off upload keystore)'
+        required: true
+        type: choice
+        default: 'debug'
+        options:
+          - debug
+          - release
+      version_label:
+        description: 'Version label for the output APK (e.g., v1.0.0-selfhost)'
+        required: false
+        default: 'v1.0.0-selfhost'
+      create_github_release:
+        description: 'Also publish a GitHub Release with the built APK'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: OneFamily-SelfHost
+  APPLICATION_ID: com.aistudio.onefamily.xpqrmk
+  GRADLE_VERSION: '9.3.1'
+  JAVA_VERSION: '21'
+
+jobs:
+  build-self-host-apk:
+    name: Build Self-Hosted APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Self-Host Secrets & Variables
+        id: config
+        shell: bash
+        env:
+          RAW_GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          B64_GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          SECRET_DB_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
+          VAR_DB_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
+        run: |
+          DB_ID="${SECRET_DB_ID:-${VAR_DB_ID}}"
+          if [[ -z "${RAW_GOOGLE_SERVICES}" && -z "${B64_GOOGLE_SERVICES}" ]]; then
+            echo "::error::Missing Firebase config secret! Add GOOGLE_SERVICES_JSON (raw JSON or Base64) in GitHub Repository Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          if [[ -z "${DB_ID}" ]]; then
+            echo "::error::Missing FIRESTORE_DATABASE_ID! Add FIRESTORE_DATABASE_ID (your custom named Firestore database ID, e.g. onefamily-prod) in GitHub Secrets or Variables."
+            exit 1
+          fi
+
+          mkdir -p app
+          if [[ -n "${RAW_GOOGLE_SERVICES}" ]]; then
+            TRIMMED="$(printf '%s' "${RAW_GOOGLE_SERVICES}" | sed -e 's/^[[:space:]]*//')"
+            if [[ "${TRIMMED}" == "{"* ]]; then
+              printf '%s\n' "${RAW_GOOGLE_SERVICES}" > app/google-services.json
+            else
+              printf '%s' "${RAW_GOOGLE_SERVICES}" | tr -d '[:space:]' | base64 --decode > app/google-services.json
+            fi
+          else
+            printf '%s' "${B64_GOOGLE_SERVICES}" | tr -d '[:space:]' | base64 --decode > app/google-services.json
+          fi
+
+          # Validate JSON structure and extract Project ID + OAuth Web Client check
+          python3 - << 'PYEOF'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id", "")
+          if not project_id:
+              print("::error::app/google-services.json is missing project_info.project_id")
+              sys.exit(1)
+          clients = data.get("client", [])
+          matched = [
+              c for c in clients
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.aistudio.onefamily.xpqrmk"
+          ]
+          if not matched:
+              print("::warning::Package name com.aistudio.onefamily.xpqrmk not found in google-services.json. Add an Android app with package name com.aistudio.onefamily.xpqrmk in Firebase Console.")
+          target = matched[0] if matched else clients[0]
+          oauth = target.get("oauth_client", []) + target.get("services", {}).get("appinvite_service", {}).get("other_platform_oauth_client", [])
+          has_web_client = any(o.get("client_type") == 3 for o in oauth)
+          if not has_web_client:
+              print("::warning::No OAuth Web Client ID (client_type: 3) found in google-services.json. Enable Google Sign-In in Firebase Console → Authentication, add your SHA-1, and re-download google-services.json.")
+          print(f"Validated google-services.json for Firebase project: {project_id}")
+          PYEOF
+
+          PROJECT_ID=$(python3 -c 'import json; print(json.load(open("app/google-services.json"))["project_info"]["project_id"])')
+          echo "project_id=${PROJECT_ID}" >> "$GITHUB_OUTPUT"
+          echo "database_id=${DB_ID}" >> "$GITHUB_OUTPUT"
+          echo "FIRESTORE_DATABASE_ID=${DB_ID}" >> "$GITHUB_ENV"
+
+          # Keep firebase_applet_config.xml aligned with the user's custom named database ID
+          mkdir -p app/src/main/res/values
+          cat << EOF > app/src/main/res/values/firebase_applet_config.xml
+          <?xml version="1.0" encoding="utf-8" standalone="no"?>
+          <resources>
+              <string name="firestore_database_id" translatable="false">${DB_ID}</string>
+          </resources>
+          EOF
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Configure Android SDK Licenses
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "${SDK_DIR}/licenses"
+          printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "${SDK_DIR}/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910" > "${SDK_DIR}/licenses/android-sdk-preview-license"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle ${{ env.GRADLE_VERSION }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+
+      - name: Configure Signing Keystore & Print SHA Fingerprints
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          USER_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          USER_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          USER_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          BUILD_TYPE="${{ inputs.build_type || 'debug' }}"
+          echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
+
+          # Always prepare a debug.keystore so Gradle signingConfigs.debugConfig resolves cleanly
+          if [[ ! -f "${GITHUB_WORKSPACE}/debug.keystore" ]]; then
+            keytool -genkeypair -v \
+              -keystore "${GITHUB_WORKSPACE}/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=OneFamily SelfHost Debug,O=SelfHost,C=US"
+          fi
+
+          if [[ "${BUILD_TYPE}" == "release" ]]; then
+            KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+            if [[ -n "${KEYSTORE_B64}" ]]; then
+              echo "Decoding custom release keystore from KEYSTORE_BASE64 secret..."
+              printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+              RESOLVED_STORE_PASS="${USER_STORE_PASSWORD:-android}"
+              RESOLVED_KEY_PASS="${USER_KEY_PASSWORD:-${RESOLVED_STORE_PASS}}"
+              RESOLVED_ALIAS="${USER_KEY_ALIAS:-upload}"
+              if [[ "${RESOLVED_ALIAS}" != "upload" ]]; then
+                keytool -changealias \
+                  -keystore "${KEYSTORE_FILE}" \
+                  -storepass "${RESOLVED_STORE_PASS}" \
+                  -alias "${RESOLVED_ALIAS}" \
+                  -destalias "upload" \
+                  -keypass "${RESOLVED_KEY_PASS}"
+              fi
+              KEYSTORE_SOURCE="Custom Release Keystore (KEYSTORE_BASE64)"
+            else
+              echo "::warning::KEYSTORE_BASE64 not set for release build. Using generated ephemeral keystore—save your own keystore as KEYSTORE_BASE64 so SHA-1 stays constant across updates!"
+              cp "${GITHUB_WORKSPACE}/debug.keystore" "${KEYSTORE_FILE}"
+              RESOLVED_STORE_PASS="android"
+              RESOLVED_KEY_PASS="android"
+              keytool -changealias \
+                -keystore "${KEYSTORE_FILE}" \
+                -storepass "${RESOLVED_STORE_PASS}" \
+                -alias "androiddebugkey" \
+                -destalias "upload" \
+                -keypass "${RESOLVED_KEY_PASS}"
+              KEYSTORE_SOURCE="Ephemeral Generated Keystore (add KEYSTORE_BASE64 for persistent SHA-1)"
+            fi
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${RESOLVED_STORE_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${RESOLVED_KEY_PASS}" >> "$GITHUB_ENV"
+
+            CERT_INFO=$(keytool -list -v -keystore "${KEYSTORE_FILE}" -storepass "${RESOLVED_STORE_PASS}" -alias upload)
+          else
+            KEYSTORE_SOURCE="Self-Host Debug Keystore"
+            CERT_INFO=$(keytool -list -v -keystore "${GITHUB_WORKSPACE}/debug.keystore" -storepass android -alias androiddebugkey)
+          fi
+
+          SHA1=$(printf '%s\n' "${CERT_INFO}" | grep -E "SHA1:" | head -n 1 | sed 's/.*SHA1:[[:space:]]*//')
+          SHA256=$(printf '%s\n' "${CERT_INFO}" | grep -E "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//')
+          echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "keystore_source=${KEYSTORE_SOURCE}" >> "$GITHUB_OUTPUT"
+          echo "Signing SHA-1:   ${SHA1}"
+          echo "Signing SHA-256: ${SHA256}"
+
+      - name: Build Self-Hosted APK
+        shell: bash
+        env:
+          HIDE_MOCK_USER_LOGIN: 'true'
+          FIRESTORE_DATABASE_ID: ${{ steps.config.outputs.database_id }}
+        run: |
+          if [[ "${{ steps.signing.outputs.build_type }}" == "release" ]]; then
+            GRADLE_TASK="assembleRelease"
+          else
+            GRADLE_TASK="assembleDebug"
+          fi
+          echo "Building ${GRADLE_TASK} with FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID}..."
+          if [[ -f "./gradlew" && -f "gradle/wrapper/gradle-wrapper.jar" ]]; then
+            chmod +x ./gradlew
+            ./gradlew "${GRADLE_TASK}" -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" --no-daemon --no-configuration-cache --stacktrace
+          else
+            gradle "${GRADLE_TASK}" -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" --no-daemon --no-configuration-cache --stacktrace
+          fi
+
+      - name: Package APK & Write Build Summary
+        id: artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          BUILD_TYPE="${{ steps.signing.outputs.build_type }}"
+          LABEL="${{ inputs.version_label || github.ref_name || 'v1.0.0-selfhost' }}"
+          SAFE_LABEL="${LABEL//\//-}"
+
+          APK_SOURCE=$(find "app/build/outputs/apk/${BUILD_TYPE}" -name "*.apk" | head -n 1)
+          if [[ -z "${APK_SOURCE}" ]]; then
+            echo "::error::APK not found in app/build/outputs/apk/${BUILD_TYPE}"
+            exit 1
+          fi
+
+          APK_DEST="release-assets/${APP_NAME}-${SAFE_LABEL}-${BUILD_TYPE}.apk"
+          cp "${APK_SOURCE}" "${APK_DEST}"
+          sha256sum "${APK_DEST}" > "${APK_DEST}.sha256"
+          echo "apk_path=${APK_DEST}" >> "$GITHUB_OUTPUT"
+          echo "version_label=${SAFE_LABEL}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## One Family Self-Hosted APK Ready"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Firebase Project ID** | \`${{ steps.config.outputs.project_id }}\` |"
+            echo "| **Named Firestore Database ID** | \`${{ steps.config.outputs.database_id }}\` |"
+            echo "| **Build Type** | \`${BUILD_TYPE}\` |"
+            echo "| **Keystore Source** | ${{ steps.signing.outputs.keystore_source }} |"
+            echo "| **Package Name** | \`${APPLICATION_ID}\` |"
+            echo "| **Signing SHA-1** | \`${{ steps.signing.outputs.sha1 }}\` |"
+            echo "| **Signing SHA-256** | \`${{ steps.signing.outputs.sha256 }}\` |"
+            echo ""
+            echo "### Next Step for Google Sign-In"
+            echo "Make sure the **SHA-1** above is added to **Firebase Console → Project Settings → Your Android App (\`${APPLICATION_ID}\`)**, and that \`firestore.rules\` have been deployed to database \`${{ steps.config.outputs.database_id }}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Self-Hosted APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ steps.artifacts.outputs.version_label }}-${{ steps.signing.outputs.build_type }}
+          path: |
+            release-assets/*.apk
+            release-assets/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release (Optional)
+        if: inputs.create_github_release == true || github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.artifacts.outputs.version_label }}
+          target_commitish: ${{ github.sha }}
+          name: "One Family Self-Host (${{ steps.artifacts.outputs.version_label }})"
+          body: |
+            ## Self-Hosted One Family APK
+            - **Firebase Project**: `${{ steps.config.outputs.project_id }}`
+            - **Named Firestore Database**: `${{ steps.config.outputs.database_id }}`
+            - **Package Name**: `com.aistudio.onefamily.xpqrmk`
+            - **Signing SHA-1**: `${{ steps.signing.outputs.sha1 }}`
+          files: |
+            release-assets/*.apk
+            release-assets/*.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

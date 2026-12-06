@@ -132,6 +132,8 @@ import com.example.ui.screens.LinkDuplicateTransactionDialog
 import com.example.ui.screens.LinkRefundToSpendDialog
 import com.example.ui.screens.MerchantCategoryBatchUpdateDialog
 import com.example.ui.screens.QuickCategoryPickerDialog
+import com.example.data.selfhost.SelfHostFirebaseProvider
+import com.example.ui.screens.SelfHostSetupScreen
 import com.example.ui.theme.LocalAppDimens
 import com.example.ui.theme.OneFamilyTheme
 import com.example.ui.theme.rememberAppHapticPerformer
@@ -139,10 +141,8 @@ import com.example.ui.viewmodel.CategorySpendProgress
 import com.example.ui.viewmodel.DateRangePreset
 import com.example.ui.viewmodel.OneFamilyViewModel
 import com.example.ui.viewmodel.YearMonthPeriod
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SelfHostFirebaseProvider.ensureInitialized(this)
         LocalAccountSessionManager.ensureInitialized(this)
         com.example.data.local.LocalAccountDataStore.ensureInitialized(this)
         TransactionNotificationHelper.ensureChannel(this)
@@ -254,7 +255,7 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 @Composable
 fun AppNavigation(
-    auth: FirebaseAuth = Firebase.auth,
+    auth: FirebaseAuth? = null,
     deepLink: PendingEditTransactionDeepLink? = null,
     onConsumeDeepLink: () -> Unit = {},
     spendReportDeepLink: PendingSpendReportDeepLink? = null,
@@ -262,12 +263,21 @@ fun AppNavigation(
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
+        SelfHostFirebaseProvider.ensureInitialized(context)
         LocalAccountSessionManager.ensureInitialized(context)
         com.example.data.local.LocalAccountDataStore.ensureInitialized(context)
     }
-    val flowUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val backendState by SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
+    val activeAuth = remember(auth, backendState.generation) {
+        auth ?: SelfHostFirebaseProvider.getAuth(context)
+    }
+    val authStateStream = remember(activeAuth) { activeAuth.authStateFlow() }
+    val flowUser by authStateStream.collectAsStateWithLifecycle(initialValue = activeAuth.currentUser)
     val localUser by LocalAccountSessionManager.activeUser.collectAsStateWithLifecycle()
-    var directUser by remember { mutableStateOf(auth.currentUser) }
+    var directUser by remember(activeAuth) { mutableStateOf(activeAuth.currentUser) }
+    var showSelfHostSetup by rememberSaveable { mutableStateOf(false) }
+    var authStatusBanner by rememberSaveable { mutableStateOf<String?>(null) }
+
     LaunchedEffect(flowUser) {
         directUser = flowUser
     }
@@ -280,6 +290,20 @@ fun AppNavigation(
         ?: "Member"
     val activeEmail = localUser?.email ?: firebaseUser?.email.orEmpty()
 
+    if (showSelfHostSetup) {
+        SelfHostSetupScreen(
+            onBack = { showSelfHostSetup = false },
+            onBackendSwitched = { statusMsg ->
+                LocalAccountSessionManager.signOut(context)
+                runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
+                directUser = null
+                authStatusBanner = statusMsg
+                showSelfHostSetup = false
+            }
+        )
+        return
+    }
+
     AnimatedContent(
         targetState = activeUid,
         transitionSpec = {
@@ -288,19 +312,28 @@ fun AppNavigation(
         label = "app_auth_shell_transition"
     ) { resolvedUid ->
         if (resolvedUid == null) {
-            AuthScreen(onAuthSuccess = { directUser = auth.currentUser })
+            AuthScreen(
+                onAuthSuccess = {
+                    authStatusBanner = null
+                    directUser = activeAuth.currentUser
+                },
+                onOpenSelfHostSetup = { showSelfHostSetup = true },
+                statusBannerMessage = authStatusBanner
+            )
         } else {
             OneFamilyMainShell(
                 currentUserId = resolvedUid,
                 currentUserName = activeName,
                 currentUserEmail = activeEmail,
+                backendGeneration = backendState.generation,
                 deepLink = deepLink,
                 onConsumeDeepLink = onConsumeDeepLink,
                 spendReportDeepLink = spendReportDeepLink,
                 onConsumeSpendReportDeepLink = onConsumeSpendReportDeepLink,
+                onOpenSelfHostSetup = { showSelfHostSetup = true },
                 onSignOut = {
                     LocalAccountSessionManager.signOut(context)
-                    runCatching { auth.signOut() }
+                    runCatching { activeAuth.signOut() }
                     directUser = null
                 }
             )
@@ -333,10 +366,12 @@ fun OneFamilyMainShell(
     currentUserId: String,
     currentUserName: String,
     currentUserEmail: String,
+    backendGeneration: Long = 0L,
     deepLink: PendingEditTransactionDeepLink? = null,
     onConsumeDeepLink: () -> Unit = {},
     spendReportDeepLink: PendingSpendReportDeepLink? = null,
     onConsumeSpendReportDeepLink: () -> Unit = {},
+    onOpenSelfHostSetup: () -> Unit = {},
     onSignOut: () -> Unit = {}
 ) {
     val dimens = LocalAppDimens.current
@@ -346,7 +381,7 @@ fun OneFamilyMainShell(
     val performHaptic = rememberAppHapticPerformer()
 
     val viewModel: OneFamilyViewModel = viewModel(
-        key = currentUserId,
+        key = "${currentUserId}_$backendGeneration",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -1143,6 +1178,7 @@ fun OneFamilyMainShell(
                                         onRunStabilityCheckClick = {
                                             viewModel.runCrashlyticsStabilityCheck(context)
                                         },
+                                        onOpenSelfHostSetupClick = onOpenSelfHostSetup,
                                         onSignOutClick = {
                                             viewModel.prepareForSignOut()
                                             signOut(

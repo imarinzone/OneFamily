@@ -100,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.CrashlyticsSettings
 import com.example.data.model.ExpertFeatureFlagsSettings
@@ -338,6 +339,7 @@ internal fun AccountSettingsPage(
     displayName: String,
     currentUserEmail: String,
     onUpdateUserName: (String) -> Unit,
+    onOpenSelfHostSetupClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
     isDeletingAccount: Boolean,
     onRequestDeleteAccount: () -> Unit,
@@ -345,6 +347,7 @@ internal fun AccountSettingsPage(
 ) {
     val dimens = LocalAppDimens.current
     val performHaptic = rememberAppHapticPerformer()
+    val backendState by com.example.data.selfhost.SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
     var editableUserName by remember(displayName) { mutableStateOf(displayName) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -443,6 +446,71 @@ internal fun AccountSettingsPage(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // Self-Host Firebase Backend Card
+            item {
+                val modeTitle = when (backendState.mode) {
+                    com.example.data.selfhost.FirebaseBackendMode.IN_APP_CUSTOM -> "In-App Self-Hosted Firebase"
+                    com.example.data.selfhost.FirebaseBackendMode.BUILD_TIME_CUSTOM -> "Self-Hosted Build Firebase"
+                    com.example.data.selfhost.FirebaseBackendMode.DEFAULT_BUNDLED -> "Default Cloud Firebase"
+                }
+                Card(
+                    onClick = {
+                        performHaptic()
+                        onOpenSelfHostSetupClick()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("settings_self_host_firebase_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (backendState.isSelfHosted) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SquircleIconBadge(
+                            icon = Icons.Default.Shield,
+                            tint = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentDescription = "Self-Host Firebase"
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Self-Host Firebase Backend",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$modeTitle · ${backendState.projectId.ifBlank { "default" }} (${backendState.firestoreDatabaseId.ifBlank { "db" }})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Configure Self-Hosting",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
