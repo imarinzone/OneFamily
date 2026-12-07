@@ -2569,11 +2569,29 @@ fun EditTransactionDialog(
     }
     val context = LocalContext.current
     val smsRawMap by LocalAccountDataStore.smsRawMessages.collectAsStateWithLifecycle()
-    val rawSmsRecord = remember(transaction.id, transaction.smsSignature, transaction.notes, smsRawMap) {
+    val rawSmsRecord = remember(
+        transaction.id,
+        transaction.smsSignature,
+        transaction.rawSmsSender,
+        transaction.rawSmsBody,
+        transaction.rawSmsReceivedAtMillis,
+        transaction.notes,
+        smsRawMap
+    ) {
         LocalAccountDataStore.ensureInitialized(context)
         LocalAccountDataStore.getSmsMessageForTransaction(transaction)
     }
-    val linkedSmsRecords = remember(transaction.id, transaction.smsSignature, transaction.linkedSmsSignatures, transaction.notes, smsRawMap) {
+    val linkedSmsRecords = remember(
+        transaction.id,
+        transaction.smsSignature,
+        transaction.linkedSmsSignatures,
+        transaction.rawSmsSender,
+        transaction.rawSmsBody,
+        transaction.rawSmsReceivedAtMillis,
+        transaction.linkedRawSmsMessages,
+        transaction.notes,
+        smsRawMap
+    ) {
         LocalAccountDataStore.ensureInitialized(context)
         LocalAccountDataStore.getLinkedSmsMessagesForTransaction(transaction)
     }
@@ -6159,6 +6177,8 @@ fun LinkDuplicateTransactionDialog(
         sourceTransaction.id,
         sourceTransaction.smsSignature,
         sourceTransaction.linkedSmsSignatures,
+        sourceTransaction.rawSmsBody,
+        sourceTransaction.linkedRawSmsMessages,
         sourceTransaction.notes
     ) {
         LocalAccountDataStore.getLinkedSmsMessagesForTransaction(sourceTransaction)
@@ -6167,6 +6187,8 @@ fun LinkDuplicateTransactionDialog(
         selectedTarget?.id,
         selectedTarget?.smsSignature,
         selectedTarget?.linkedSmsSignatures,
+        selectedTarget?.rawSmsBody,
+        selectedTarget?.linkedRawSmsMessages,
         selectedTarget?.notes
     ) {
         selectedTarget?.let { LocalAccountDataStore.getLinkedSmsMessagesForTransaction(it) }.orEmpty()

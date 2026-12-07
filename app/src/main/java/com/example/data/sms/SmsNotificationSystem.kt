@@ -1147,6 +1147,9 @@ object TransactionNotificationHelper {
                         notes = txNotes,
                         isShared = effectiveShared,
                         smsSignature = candidate.id,
+                        rawSmsSender = parsed.sender,
+                        rawSmsBody = parsed.smsBody,
+                        rawSmsReceivedAtMillis = parsed.timestamp,
                         referenceNumber = parsed.reference.orEmpty(),
                         isExcludedFromExpense = candidate.suggestedExcluded,
                         transactionDateMillis = parsed.timestamp,
@@ -1176,7 +1179,12 @@ object TransactionNotificationHelper {
                         isSharedVisible = effectiveShared,
                         asOfTimestampMillis = parsed.timestamp,
                         updateBalance = parsed.balance != null,
-                        updateCreditLimit = parsed.creditLimit != null
+                        updateCreditLimit = parsed.creditLimit != null,
+                        balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                        balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                        balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                        balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                        isBalanceOnlySmsAlert = false
                     )
                 }
             }
@@ -1223,6 +1231,10 @@ object TransactionNotificationHelper {
                         notes = txNotes,
                         isShared = remoteShared,
                         smsSignature = candidate.id,
+                        rawSmsSender = parsed.sender,
+                        rawSmsBody = parsed.smsBody,
+                        rawSmsReceivedAtMillis = parsed.timestamp,
+                        rawSmsBankName = parsed.bankName,
                         referenceNumber = parsed.reference.orEmpty(),
                         isExcludedFromExpense = candidate.suggestedExcluded,
                         transactionDateMillis = parsed.timestamp,
@@ -1248,7 +1260,13 @@ object TransactionNotificationHelper {
                                     isSharedVisible = remoteShared,
                                     asOfTimestampMillis = parsed.timestamp,
                                     updateBalance = parsed.balance != null,
-                                    updateCreditLimit = parsed.creditLimit != null
+                                    updateCreditLimit = parsed.creditLimit != null,
+                                    balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                                    balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                                    balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                                    balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                                    isBalanceOnlySmsAlert = false,
+                                    householdIdForPrune = remoteHousehold?.id?.takeIf { it.isNotBlank() }
                                 )
                             }
                         }
@@ -1352,10 +1370,24 @@ object TransactionNotificationHelper {
 
             if (isFirebaseBacked) {
                 val repo = OneFamilyRepository(appContext)
+                val remoteHousehold = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    runCatching {
+                        val remoteProfile = repo.getUserProfileOnce() ?: cachedProfile
+                        remoteProfile?.activeHouseholdId?.takeIf { it.isNotBlank() }?.let {
+                            repo.getHouseholdOnce(it)
+                        }
+                    }.getOrNull()
+                } ?: cachedHousehold
+                val memberDisplayName = cachedProfile?.displayName?.takeIf { it.isNotBlank() }
+                    ?: firebaseUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: localUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: "Me"
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                     repo.applyAccountBalanceUpdates(
                         updates = listOf(balanceUpdate),
-                        isSharedVisible = effectiveShared
+                        isSharedVisible = remoteHousehold != null,
+                        household = remoteHousehold,
+                        userName = memberDisplayName
                     )
                 }
             }

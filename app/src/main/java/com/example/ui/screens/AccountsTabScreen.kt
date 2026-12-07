@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -46,9 +47,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -77,18 +80,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.AccountLimitPeriod
 import com.example.data.model.AccountSectionType
 import com.example.data.model.BudgetScope
+import com.example.data.model.CreditCardSpendRule
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
+import com.example.ui.components.AddEditCreditCardRuleDialog
 import com.example.ui.components.BillingCycleCalendarGrid
 import com.example.ui.components.CircularTonalIconButton
 import com.example.ui.components.CompactCreditCardRulesStrip
@@ -111,6 +119,9 @@ import com.example.ui.theme.rememberAppHapticPerformer
 import com.example.ui.viewmodel.AccountSpendSummary
 import com.example.ui.viewmodel.DateRangePreset
 import com.example.ui.viewmodel.OneFamilyDashboardUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Accounts Screen (`AccountsTabScreen`):
@@ -147,8 +158,10 @@ fun AccountsTabScreen(
     @Suppress("UNUSED_PARAMETER") onQuickChangeCategory: (ExpenseTransaction) -> Unit = {}
 ) {
     val dimens = LocalAppDimens.current
+    val context = LocalContext.current
     val currency = uiState.activeCurrencySymbol
     val performHaptic = rememberAppHapticPerformer()
+    val expertFeatureFlags by LocalAccountSessionManager.expertFeatureFlags.collectAsStateWithLifecycle()
 
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var showCustomRangePicker by rememberSaveable { mutableStateOf(false) }
@@ -157,6 +170,8 @@ fun AccountsTabScreen(
     var inlineBillingCycleDayInput by rememberSaveable { mutableStateOf("1") }
     var showAllAccountsExpanded by rememberSaveable { mutableStateOf(false) }
     var pendingDeleteAccount by remember { mutableStateOf<AccountSpendSummary?>(null) }
+    var targetRuleAccount by remember { mutableStateOf<FinancialAccount?>(null) }
+    var editingCreditCardRule by remember { mutableStateOf<CreditCardSpendRule?>(null) }
 
     val hasActiveFilter = uiState.selectedDateRangePreset != DateRangePreset.MONTH ||
         uiState.searchQuery.isNotBlank() ||
@@ -586,6 +601,7 @@ fun AccountsTabScreen(
                             isEditingLimit = isEditingLimit,
                             inlineLimitInput = inlineLimitInput,
                             inlineBillingCycleDayInput = inlineBillingCycleDayInput,
+                            advancedTargetsEnabled = expertFeatureFlags.expertModeEnabled,
                             onAccountClick = {
                                 performHaptic()
                                 onAccountClick(summary.account.id)
@@ -626,6 +642,16 @@ fun AccountsTabScreen(
                                 activeInlineAccountId = null
                             },
                             onCancelInlineLimit = { activeInlineAccountId = null },
+                            onAddCreditCardTarget = {
+                                performHaptic()
+                                targetRuleAccount = summary.account
+                                editingCreditCardRule = null
+                            },
+                            onEditCreditCardRule = { rule ->
+                                performHaptic()
+                                targetRuleAccount = summary.account
+                                editingCreditCardRule = rule
+                            },
                             onToggleHidden = {
                                 performHaptic()
                                 onToggleAccountHidden(summary, !summary.isHidden)
@@ -848,6 +874,25 @@ fun AccountsTabScreen(
             }
         )
     }
+
+    val activeRuleAccount = targetRuleAccount
+    if (activeRuleAccount != null) {
+        AddEditCreditCardRuleDialog(
+            currencySymbol = currency,
+            creditCardAccounts = listOf(activeRuleAccount),
+            lockedAccount = activeRuleAccount,
+            editingRule = editingCreditCardRule,
+            onDismiss = {
+                targetRuleAccount = null
+                editingCreditCardRule = null
+            },
+            onSave = { savedRule ->
+                LocalAccountSessionManager.upsertCreditCardSpendRule(context, savedRule)
+                targetRuleAccount = null
+                editingCreditCardRule = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -860,12 +905,15 @@ private fun AccountCardWithTransactions(
     isEditingLimit: Boolean,
     inlineLimitInput: String,
     inlineBillingCycleDayInput: String,
+    advancedTargetsEnabled: Boolean,
     onAccountClick: () -> Unit,
     onToggleLimitEditor: () -> Unit,
     onInlineLimitInputChange: (String) -> Unit,
     onInlineBillingCycleDayChange: (String) -> Unit,
     onSaveInlineLimit: (Double) -> Unit,
     onCancelInlineLimit: () -> Unit,
+    onAddCreditCardTarget: () -> Unit,
+    onEditCreditCardRule: (CreditCardSpendRule) -> Unit,
     onToggleHidden: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -951,7 +999,6 @@ private fun AccountCardWithTransactions(
                             add(account.bankName)
                         }
                         if (account.lastFourDigits.isNotBlank()) add("••${account.lastFourDigits}")
-                        if (account.balance > 0.0) add("Bal ${formatCurrency(account.balance, currency)}")
                         if (summary.section == AccountSectionType.CREDIT_CARD && account.creditLimit > 0.0) {
                             add("Credit Cap ${formatCurrency(account.creditLimit, currency)}")
                         }
@@ -965,19 +1012,6 @@ private fun AccountCardWithTransactions(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = buildString {
-                            append("Spent ${formatCurrency(summary.spent, currency)}")
-                            if (summary.income > 0.0) {
-                                append(" • In ${formatCurrency(summary.income, currency)}")
-                            }
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = ReceiptMonoFontFamily),
-                        color = if (summary.isOverLimit) barColor else MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 var menuExpanded by remember { mutableStateOf(false) }
@@ -1018,6 +1052,17 @@ private fun AccountCardWithTransactions(
                                 onToggleLimitEditor()
                             }
                         )
+                        if (summary.section == AccountSectionType.CREDIT_CARD && advancedTargetsEnabled) {
+                            DropdownMenuItem(
+                                text = { Text("Add Spend Target / Extra Limit") },
+                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddCreditCardTarget()
+                                },
+                                modifier = Modifier.testTag("account_menu_add_target_$safeTag")
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(if (summary.isHidden) "Show Account" else "Hide Account") },
                             leadingIcon = {
@@ -1051,9 +1096,278 @@ private fun AccountCardWithTransactions(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            // Prominent Balance Hero & Period Activity Strip
+            val recentBalanceSms = remember(
+                account.id,
+                account.lastBalanceSmsBody,
+                account.lastBalanceSmsReceivedAtMillis,
+                account.recentBalanceSmsEntries
+            ) {
+                account.parsedRecentBalanceSms()
+            }
+            val showBalanceHero = account.balance != 0.0 ||
+                recentBalanceSms.isNotEmpty() ||
+                summary.section != AccountSectionType.CREDIT_CARD
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.52f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_balance_hero_$safeTag")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (showBalanceHero) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (summary.section == AccountSectionType.CREDIT_CARD) {
+                                    "Available Limit / Balance"
+                                } else {
+                                    "Available Balance"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val updatedMillis = account.lastBalanceSmsReceivedAtMillis
+                                .takeIf { it > 0L }
+                                ?: recentBalanceSms.firstOrNull()?.receivedAtMillis
+                                ?: 0L
+                            if (updatedMillis > 0L) {
+                                Text(
+                                    text = formatAccountSmsDateTime(updatedMillis),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = formatCurrency(account.balance, currency),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = ReceiptMonoFontFamily
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("account_balance_amount_$safeTag")
+                        )
+                    } else {
+                        Text(
+                            text = "Period Spend",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = formatCurrency(summary.spent, currency),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = ReceiptMonoFontFamily
+                            ),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (summary.isOverLimit) barColor else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("account_balance_amount_$safeTag")
+                        )
+                    }
 
-            // Dedicated Action Strip: Set/Edit Limit + Linked Bank Pill (fits all phone widths cleanly)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showBalanceHero) {
+                            Text(
+                                text = "Spent ${formatCurrency(summary.spent, currency)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = ReceiptMonoFontFamily),
+                                color = if (summary.isOverLimit) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (summary.income > 0.0) {
+                            Text(
+                                text = "In ${formatCurrency(summary.income, currency)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = ReceiptMonoFontFamily),
+                                color = BudgetSafeGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Last Linked Balance Raw SMS (keeps latest 3 only; older balance alerts auto-pruned)
+            if (recentBalanceSms.isNotEmpty()) {
+                val latestSms = recentBalanceSms.first()
+                var balanceSmsExpanded by rememberSaveable(account.id) { mutableStateOf(false) }
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            performHaptic()
+                            balanceSmsExpanded = !balanceSmsExpanded
+                        }
+                        .testTag("account_last_balance_sms_$safeTag")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Sms,
+                                    contentDescription = "Last balance raw SMS",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("Last Balance SMS")
+                                        if (latestSms.sender.isNotBlank()) {
+                                            append(" • ${latestSms.sender}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (recentBalanceSms.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    ) {
+                                        Text(
+                                            text = "${recentBalanceSms.size}/3",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (balanceSmsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (balanceSmsExpanded) "Collapse balance SMS" else "Expand balance SMS",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = latestSms.body,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = ReceiptMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = if (balanceSmsExpanded) 12 else 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        AnimatedVisibility(visible = balanceSmsExpanded && recentBalanceSms.size > 1) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Previous Linked Balance SMS (latest 3 kept)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                recentBalanceSms.drop(1).forEachIndexed { idx, older ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = buildString {
+                                                        append("#${idx + 2}")
+                                                        if (older.sender.isNotBlank()) append(" • ${older.sender}")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (older.receivedAtMillis > 0L) {
+                                                    Text(
+                                                        text = formatAccountSmsDateTime(older.receivedAtMillis),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = older.body,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 4,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Dedicated Action Strip: Set/Edit Limit + Per-Card Spend Target (when Advanced enabled) + Linked Bank Pill
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1064,7 +1378,7 @@ private fun AccountCardWithTransactions(
                     shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("set_account_limit_$safeTag")
                 ) {
                     Icon(
@@ -1088,6 +1402,35 @@ private fun AccountCardWithTransactions(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (summary.section == AccountSectionType.CREDIT_CARD && advancedTargetsEnabled) {
+                    FilledTonalButton(
+                        onClick = onAddCreditCardTarget,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("add_cc_target_$safeTag")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Flag,
+                            contentDescription = "Add Credit Card Spend Target",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (summary.creditCardRulesProgress.isNotEmpty()) {
+                                "Targets (${summary.creditCardRulesProgress.size}) +"
+                            } else {
+                                "Spend Target"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (summary.section == AccountSectionType.DEBIT_CARD && summary.linkedBankDisplayName.isNotBlank()) {
@@ -1321,11 +1664,12 @@ private fun AccountCardWithTransactions(
                 }
             }
 
-            if (summary.creditCardRulesProgress.isNotEmpty()) {
+            if (advancedTargetsEnabled && summary.creditCardRulesProgress.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 CompactCreditCardRulesStrip(
                     rulesProgress = summary.creditCardRulesProgress,
-                    currencySymbol = currency
+                    currencySymbol = currency,
+                    onRuleClick = onEditCreditCardRule
                 )
             }
 
@@ -1377,6 +1721,12 @@ private fun AccountCardWithTransactions(
         }
         }
     }
+}
+
+internal fun formatAccountSmsDateTime(epochMillis: Long): String {
+    if (epochMillis <= 0L) return ""
+    val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+    return fmt.format(Date(epochMillis))
 }
 
 

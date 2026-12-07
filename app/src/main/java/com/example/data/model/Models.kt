@@ -37,6 +37,10 @@ data class ExpenseTransaction(
     val visibility: String = "SHARED", // SHARED | PERSONAL
     val smsSignature: String = "",
     val linkedSmsSignatures: List<String> = emptyList(),
+    val rawSmsSender: String = "",
+    val rawSmsBody: String = "",
+    val rawSmsReceivedAtMillis: Long = 0L,
+    val linkedRawSmsMessages: List<String> = emptyList(),
     val referenceNumber: String = "",
     @get:PropertyName("isExcludedFromExpense")
     val isExcludedFromExpense: Boolean = false,
@@ -67,9 +71,29 @@ data class ExpenseTransaction(
 
     val hasLinkedDuplicate: Boolean
         get() = linkedSmsSignatures.isNotEmpty() ||
+            linkedRawSmsMessages.isNotEmpty() ||
             tags.any { it.equals("linked-duplicate", ignoreCase = true) } ||
             notes.contains("[Linked Duplicate:", ignoreCase = true)
 }
+
+@IgnoreExtraProperties
+data class RawSmsMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val householdId: String = "",
+    val smsSignature: String = "",
+    val sender: String = "",
+    val body: String = "",
+    val receivedAtMillis: Long = 0L,
+    val linkedTransactionId: String = "",
+    val smsCategory: String = "TRANSACTION", // TRANSACTION | BALANCE | OTHER
+    val bankName: String = "",
+    val visibility: String = "SHARED", // SHARED | PERSONAL
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @IgnoreExtraProperties
 data class CategoryBudget(
@@ -172,6 +196,14 @@ data class CreditCardRuleProgress(
         get() = rule.kind == CreditCardRuleKind.SPEND_LIMIT && rule.amount > 0.0 && percentage >= 80 && !isLimitExceeded
 }
 
+data class AccountBalanceSmsRecord(
+    val receivedAtMillis: Long = 0L,
+    val signature: String = "",
+    val sender: String = "",
+    val body: String = "",
+    val isBalanceOnlyAlert: Boolean = false
+)
+
 @IgnoreExtraProperties
 data class FinancialAccount(
     @DocumentId val id: String = "",
@@ -193,10 +225,36 @@ data class FinancialAccount(
     @get:PropertyName("isHidden")
     val isHidden: Boolean = false,
     val isSharedVisible: Boolean = true,
+    val lastBalanceSmsSender: String = "",
+    val lastBalanceSmsBody: String = "",
+    val lastBalanceSmsReceivedAtMillis: Long = 0L,
+    val recentBalanceSmsEntries: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun parsedRecentBalanceSms(): List<AccountBalanceSmsRecord> {
+        val parsed = recentBalanceSmsEntries
+            .mapNotNull { parseBalanceSmsEntry(it) }
+            .sortedByDescending { it.receivedAtMillis }
+            .take(MAX_RECENT_BALANCE_SMS)
+        if (parsed.isNotEmpty()) return parsed
+        val cleanBody = lastBalanceSmsBody.trim()
+        if (cleanBody.isBlank()) return emptyList()
+        return listOf(
+            AccountBalanceSmsRecord(
+                receivedAtMillis = lastBalanceSmsReceivedAtMillis.coerceAtLeast(0L),
+                signature = "",
+                sender = lastBalanceSmsSender.ifBlank { "Bank SMS" },
+                body = cleanBody,
+                isBalanceOnlyAlert = false
+            )
+        )
+    }
+
     companion object {
+        const val MAX_RECENT_BALANCE_SMS = 3
+        private const val ENTRY_DELIM = "\u001F"
+
         fun normalizeAccountType(raw: String): String {
             val upper = raw.trim().uppercase()
             return when (upper) {
@@ -204,6 +262,90 @@ data class FinancialAccount(
                 "DEBIT_CARD", "CREDIT_CARD", "WALLET", "CASH" -> upper
                 else -> "BANK"
             }
+        }
+
+        fun formatBalanceSmsEntry(record: AccountBalanceSmsRecord): String {
+            val cleanBody = record.body.trim().replace(ENTRY_DELIM, " ").take(2000)
+            if (cleanBody.isBlank()) return ""
+            val cleanSender = record.sender.trim().ifBlank { "Bank SMS" }.replace(ENTRY_DELIM, " ").take(100)
+            val cleanSig = record.signature.trim().replace(ENTRY_DELIM, "_").take(160)
+            val ts = record.receivedAtMillis.coerceAtLeast(0L)
+            val alertFlag = if (record.isBalanceOnlyAlert) "B" else "T"
+            return listOf(ts.toString(), alertFlag, cleanSig, cleanSender, cleanBody)
+                .joinToString(ENTRY_DELIM)
+                .take(2300)
+        }
+
+        fun parseBalanceSmsEntry(raw: String): AccountBalanceSmsRecord? {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return null
+            val parts = trimmed.split(ENTRY_DELIM, limit = 5)
+            return if (parts.size == 5) {
+                val ts = parts[0].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val isBalanceOnly = parts[1].equals("B", ignoreCase = true)
+                val sig = parts[2].trim()
+                val sender = parts[3].trim().ifBlank { "Bank SMS" }
+                val body = parts[4].trim()
+                if (body.isBlank()) null else AccountBalanceSmsRecord(
+                    receivedAtMillis = ts,
+                    signature = sig,
+                    sender = sender,
+                    body = body,
+                    isBalanceOnlyAlert = isBalanceOnly
+                )
+            } else {
+                // Fallback for plain text or "sender\nbody" format
+                val lines = trimmed.split("\n", limit = 2)
+                if (lines.size == 2 && lines[0].length <= 100 && lines[1].isNotBlank()) {
+                    AccountBalanceSmsRecord(
+                        receivedAtMillis = 0L,
+                        signature = "",
+                        sender = lines[0].trim(),
+                        body = lines[1].trim(),
+                        isBalanceOnlyAlert = false
+                    )
+                } else {
+                    AccountBalanceSmsRecord(
+                        receivedAtMillis = 0L,
+                        signature = "",
+                        sender = "Bank SMS",
+                        body = trimmed,
+                        isBalanceOnlyAlert = false
+                    )
+                }
+            }
+        }
+
+        /**
+         * Merges existing and incoming balance SMS records for an account, deduplicates,
+         * sorts newest-first, retains ONLY the latest [MAX_RECENT_BALANCE_SMS] (3),
+         * and returns Pair(keptLatest3, droppedOlderRecords).
+         */
+        fun mergeAndPruneBalanceSms(
+            existingEntries: List<String>,
+            incomingRecords: List<AccountBalanceSmsRecord>
+        ): Pair<List<AccountBalanceSmsRecord>, List<AccountBalanceSmsRecord>> {
+            val existingParsed = existingEntries.mapNotNull { parseBalanceSmsEntry(it) }
+            val combined = (existingParsed + incomingRecords)
+                .filter { it.body.isNotBlank() }
+                .sortedByDescending { it.receivedAtMillis }
+
+            val deduped = mutableListOf<AccountBalanceSmsRecord>()
+            for (item in combined) {
+                val normBody = item.body.trim().replace(Regex("\\s+"), " ").lowercase()
+                val alreadyPresent = deduped.any { prev ->
+                    (item.signature.isNotBlank() && prev.signature.isNotBlank() &&
+                        prev.signature.removePrefix("sms_").equals(item.signature.removePrefix("sms_"), ignoreCase = true)) ||
+                        (prev.body.trim().replace(Regex("\\s+"), " ").lowercase() == normBody &&
+                            kotlin.math.abs(prev.receivedAtMillis - item.receivedAtMillis) <= 120_000L)
+                }
+                if (!alreadyPresent) {
+                    deduped.add(item)
+                }
+            }
+            val kept = deduped.take(MAX_RECENT_BALANCE_SMS)
+            val dropped = deduped.drop(MAX_RECENT_BALANCE_SMS)
+            return kept to dropped
         }
     }
 }

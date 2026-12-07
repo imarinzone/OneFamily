@@ -8,8 +8,10 @@ import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
 import com.example.data.model.Household
 import com.example.data.model.HouseholdCodeIndex
+import com.example.data.model.RawSmsMessage
 import com.example.data.model.UserProfile
 import com.example.data.selfhost.SelfHostFirebaseProvider
+import com.example.data.sms.ScannedRawSmsItem
 import com.example.data.sms.SmsCandidate
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -837,6 +839,11 @@ class OneFamilyRepository(
         isShared: Boolean,
         smsSignature: String = "",
         linkedSmsSignatures: List<String> = emptyList(),
+        rawSmsSender: String = "",
+        rawSmsBody: String = "",
+        rawSmsReceivedAtMillis: Long = 0L,
+        linkedRawSmsMessages: List<String> = emptyList(),
+        rawSmsBankName: String = "",
         referenceNumber: String = "",
         isExcludedFromExpense: Boolean = false,
         transactionDateMillis: Long = System.currentTimeMillis(),
@@ -859,6 +866,10 @@ class OneFamilyRepository(
                 notes = notes,
                 isShared = isShared,
                 smsSignature = smsSignature,
+                rawSmsSender = rawSmsSender,
+                rawSmsBody = rawSmsBody,
+                rawSmsReceivedAtMillis = rawSmsReceivedAtMillis,
+                linkedRawSmsMessages = linkedRawSmsMessages,
                 referenceNumber = referenceNumber,
                 isExcludedFromExpense = isExcludedFromExpense,
                 transactionDateMillis = transactionDateMillis,
@@ -927,6 +938,28 @@ class OneFamilyRepository(
                 .ifBlank { "Unknown" }
                 .take(60)
 
+            val cachedSmsRec = if (rawSmsBody.isBlank() && smsSignature.isNotBlank()) {
+                LocalAccountDataStore.getSmsRecordBySignature(smsSignature)
+            } else {
+                null
+            }
+            val resolvedRawBody = rawSmsBody.trim().ifBlank { cachedSmsRec?.body.orEmpty() }.take(2000)
+            val resolvedRawSender = rawSmsSender.trim()
+                .ifBlank { cachedSmsRec?.sender.orEmpty() }
+                .ifBlank { if (resolvedRawBody.isNotBlank()) "SMS" else "" }
+                .take(100)
+            val resolvedRawTs = when {
+                rawSmsReceivedAtMillis > 0L -> rawSmsReceivedAtMillis
+                cachedSmsRec != null && cachedSmsRec.timestamp > 0L -> cachedSmsRec.timestamp
+                resolvedRawBody.isNotBlank() -> transactionDateMillis.coerceAtLeast(1L)
+                else -> 0L
+            }
+            val cleanLinkedRawSms = linkedRawSmsMessages
+                .map { it.trim().take(2200) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+
             val payload = mapOf(
                 "userId" to uid,
                 "userName" to userName.ifBlank { "Me" }.take(100),
@@ -942,6 +975,10 @@ class OneFamilyRepository(
                 "visibility" to if (effectiveShared) "SHARED" else "PERSONAL",
                 "smsSignature" to smsSignature.take(200),
                 "linkedSmsSignatures" to cleanLinkedSigs,
+                "rawSmsSender" to resolvedRawSender,
+                "rawSmsBody" to resolvedRawBody,
+                "rawSmsReceivedAtMillis" to resolvedRawTs,
+                "linkedRawSmsMessages" to cleanLinkedRawSms,
                 "referenceNumber" to referenceNumber.take(100),
                 "isExcludedFromExpense" to isExcludedFromExpense,
                 "transactionDateMillis" to transactionDateMillis.coerceAtLeast(1L),
@@ -953,11 +990,45 @@ class OneFamilyRepository(
             try {
                 // Enqueue the write immediately into Firestore SDK offline persistence so active
                 // snapshot listeners reflect the transaction right away, then await server ack.
-                val setTask = docRef.set(payload)
-                if (skipExistingSignatureScan) {
-                    withTimeoutOrNull(10_000L) { setTask.await() }
+                val commitTask = if (resolvedRawBody.isNotBlank()) {
+                    val rawSmsDocId = buildRawSmsDocId(
+                        signature = smsSignature.ifBlank { docRef.id },
+                        sender = resolvedRawSender,
+                        body = resolvedRawBody,
+                        receivedAtMillis = resolvedRawTs.coerceAtLeast(1L)
+                    )
+                    val rawSmsRef = if (effectiveShared) {
+                        db.collection("households").document(targetHouseholdId)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    } else {
+                        db.collection("users").document(uid)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    }
+                    val rawSmsPayload = buildRawSmsPayload(
+                        uid = uid,
+                        userName = userName,
+                        householdId = targetHouseholdId,
+                        smsSignature = smsSignature.ifBlank { rawSmsDocId },
+                        sender = resolvedRawSender,
+                        body = resolvedRawBody,
+                        receivedAtMillis = resolvedRawTs.coerceAtLeast(1L),
+                        linkedTransactionId = docRef.id,
+                        smsCategory = "TRANSACTION",
+                        bankName = rawSmsBankName.ifBlank { accountName },
+                        isShared = effectiveShared,
+                        memberUids = memberUids
+                    )
+                    val batch = db.batch()
+                    batch.set(docRef, payload)
+                    batch.set(rawSmsRef, rawSmsPayload)
+                    batch.commit()
                 } else {
-                    setTask.await()
+                    docRef.set(payload)
+                }
+                if (skipExistingSignatureScan) {
+                    withTimeoutOrNull(10_000L) { commitTask.await() }
+                } else {
+                    commitTask.await()
                 }
                 docRef.id
             } catch (e: CancellationException) {
@@ -1012,9 +1083,12 @@ class OneFamilyRepository(
                     }
                 }
             }
-            val notes = doc.getString("notes").orEmpty()
-            val txMillis = doc.getLong("transactionDateMillis") ?: 0L
-            val rawBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(notes)
+            val rawBody = doc.getString("rawSmsBody").orEmpty().trim()
+                .ifBlank {
+                    com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(doc.getString("notes").orEmpty())
+                }
+            val txMillis = doc.getLong("rawSmsReceivedAtMillis")?.takeIf { it > 0L }
+                ?: (doc.getLong("transactionDateMillis") ?: 0L)
             if (rawBody.isNotBlank() && txMillis > 0L) {
                 signatures.addAll(com.example.data.sms.SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, txMillis))
             }
@@ -1141,8 +1215,15 @@ class OneFamilyRepository(
             var importedCount = 0
             val accountsToUpsert = mutableMapOf<String, SmsCandidate>()
 
+            val rawSmsCollectionRef = if (effectiveShared) {
+                db.collection("households").document(targetHouseholdId).collection("raw_sms")
+            } else {
+                db.collection("users").document(uid).collection("raw_sms")
+            }
+
             try {
-                for (chunk in sortedCandidates.chunked(350)) {
+                // Chunk by 175 candidates so each batch writes at most 350 docs (175 expenses + 175 raw_sms <= 500 limit)
+                for (chunk in sortedCandidates.chunked(175)) {
                     val batch = db.batch()
                     for (candidate in chunk) {
                         val parsed = candidate.parsed
@@ -1170,6 +1251,10 @@ class OneFamilyRepository(
                             timestamp = parsed.timestamp
                         )
 
+                        val cleanRawSender = parsed.sender.trim().ifBlank { "SMS" }.take(100)
+                        val cleanRawBody = parsed.smsBody.trim().take(2000)
+                        val cleanRawTs = parsed.timestamp.coerceAtLeast(1L)
+
                         val payload = mapOf(
                             "userId" to uid,
                             "userName" to userName.ifBlank { "Me" }.take(100),
@@ -1185,14 +1270,42 @@ class OneFamilyRepository(
                             "visibility" to if (effectiveShared) "SHARED" else "PERSONAL",
                             "smsSignature" to candidate.id.take(200),
                             "linkedSmsSignatures" to emptyList<String>(),
+                            "rawSmsSender" to cleanRawSender,
+                            "rawSmsBody" to cleanRawBody,
+                            "rawSmsReceivedAtMillis" to cleanRawTs,
+                            "linkedRawSmsMessages" to emptyList<String>(),
                             "referenceNumber" to parsed.reference.orEmpty().take(100),
                             "isExcludedFromExpense" to candidate.suggestedExcluded,
-                            "transactionDateMillis" to parsed.timestamp.coerceAtLeast(1L),
+                            "transactionDateMillis" to cleanRawTs,
                             "memberUids" to memberUids,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                         batch.set(docRef, payload)
+
+                        if (cleanRawBody.isNotBlank()) {
+                            val rawSmsDocId = buildRawSmsDocId(
+                                signature = candidate.id,
+                                sender = cleanRawSender,
+                                body = cleanRawBody,
+                                receivedAtMillis = cleanRawTs
+                            )
+                            val rawSmsPayload = buildRawSmsPayload(
+                                uid = uid,
+                                userName = userName,
+                                householdId = targetHouseholdId,
+                                smsSignature = candidate.id.ifBlank { rawSmsDocId },
+                                sender = cleanRawSender,
+                                body = cleanRawBody,
+                                receivedAtMillis = cleanRawTs,
+                                linkedTransactionId = docId,
+                                smsCategory = "TRANSACTION",
+                                bankName = parsed.bankName,
+                                isShared = effectiveShared,
+                                memberUids = memberUids
+                            )
+                            batch.set(rawSmsCollectionRef.document(rawSmsDocId), rawSmsPayload)
+                        }
                         importedCount++
 
                         if (parsed.balance != null || parsed.creditLimit != null || parsed.accountNumber != null) {
@@ -1245,7 +1358,13 @@ class OneFamilyRepository(
                         isSharedVisible = effectiveShared,
                         asOfTimestampMillis = parsed.timestamp,
                         updateBalance = parsed.balance != null,
-                        updateCreditLimit = parsed.creditLimit != null
+                        updateCreditLimit = parsed.creditLimit != null,
+                        balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                        balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                        balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                        balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                        isBalanceOnlySmsAlert = false,
+                        householdIdForPrune = targetHouseholdId.takeIf { it.isNotBlank() }
                     )
                 }
             }
@@ -1330,6 +1449,20 @@ class OneFamilyRepository(
                 .filter { it.isNotBlank() }
                 .distinct()
                 .take(20)
+            val resolvedSms = LocalAccountDataStore.getSmsMessageForTransaction(existing)
+            val resolvedRawBody = existing.rawSmsBody.trim().ifBlank { resolvedSms?.body.orEmpty() }.take(2000)
+            val resolvedRawSender = existing.rawSmsSender.trim()
+                .ifBlank { resolvedSms?.sender.orEmpty() }
+                .ifBlank { if (resolvedRawBody.isNotBlank()) "SMS" else "" }
+                .take(100)
+            val resolvedRawTs = existing.rawSmsReceivedAtMillis.takeIf { it > 0L }
+                ?: resolvedSms?.timestamp?.takeIf { it > 0L }
+                ?: if (resolvedRawBody.isNotBlank()) transactionDateMillis.coerceAtLeast(1L) else 0L
+            val cleanLinkedRawSms = existing.linkedRawSmsMessages
+                .map { it.trim().take(2200) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
             val movePayload = mapOf(
                 "userId" to existing.userId.ifBlank { uid },
                 "userName" to existing.userName.ifBlank { "Me" }.take(100),
@@ -1345,6 +1478,10 @@ class OneFamilyRepository(
                 "visibility" to if (wantShared) "SHARED" else "PERSONAL",
                 "smsSignature" to existing.smsSignature.take(200),
                 "linkedSmsSignatures" to cleanLinkedSigs,
+                "rawSmsSender" to resolvedRawSender,
+                "rawSmsBody" to resolvedRawBody,
+                "rawSmsReceivedAtMillis" to resolvedRawTs,
+                "linkedRawSmsMessages" to cleanLinkedRawSms,
                 "referenceNumber" to existing.referenceNumber.take(100),
                 "isExcludedFromExpense" to isExcludedFromExpense,
                 "refundedAmount" to existing.refundedAmount.coerceIn(0.0, amount.coerceAtLeast(0.01)),
@@ -1359,6 +1496,46 @@ class OneFamilyRepository(
                 val moveBatch = db.batch()
                 moveBatch.set(targetDocRef, movePayload)
                 moveBatch.delete(sourceDocRef)
+                if (resolvedRawBody.isNotBlank() && existing.userId.ifBlank { uid } == uid) {
+                    val rawSmsDocId = buildRawSmsDocId(
+                        signature = existing.smsSignature.ifBlank { docId },
+                        sender = resolvedRawSender,
+                        body = resolvedRawBody,
+                        receivedAtMillis = resolvedRawTs.coerceAtLeast(1L)
+                    )
+                    val targetRawRef = if (wantShared) {
+                        db.collection("households").document(targetHouseholdId)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    } else {
+                        db.collection("users").document(uid)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    }
+                    val sourceRawRef = if (wasShared && existing.householdId.isNotBlank()) {
+                        db.collection("households").document(existing.householdId)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    } else {
+                        db.collection("users").document(uid)
+                            .collection("raw_sms").document(rawSmsDocId)
+                    }
+                    moveBatch.set(
+                        targetRawRef,
+                        buildRawSmsPayload(
+                            uid = uid,
+                            userName = existing.userName,
+                            householdId = targetHouseholdId,
+                            smsSignature = existing.smsSignature.ifBlank { rawSmsDocId },
+                            sender = resolvedRawSender,
+                            body = resolvedRawBody,
+                            receivedAtMillis = resolvedRawTs.coerceAtLeast(1L),
+                            linkedTransactionId = docId,
+                            smsCategory = "TRANSACTION",
+                            bankName = accountName,
+                            isShared = wantShared,
+                            memberUids = memberUids
+                        )
+                    )
+                    moveBatch.delete(sourceRawRef)
+                }
                 moveBatch.commit().await()
             } catch (e: CancellationException) {
                 throw e
@@ -1657,6 +1834,20 @@ class OneFamilyRepository(
             .filter { it.isNotBlank() }
             .distinct()
             .take(20)
+        val resolvedSms = LocalAccountDataStore.getSmsMessageForTransaction(expense)
+        val resolvedRawBody = expense.rawSmsBody.trim().ifBlank { resolvedSms?.body.orEmpty() }.take(2000)
+        val resolvedRawSender = expense.rawSmsSender.trim()
+            .ifBlank { resolvedSms?.sender.orEmpty() }
+            .ifBlank { if (resolvedRawBody.isNotBlank()) "SMS" else "" }
+            .take(100)
+        val resolvedRawTs = expense.rawSmsReceivedAtMillis.takeIf { it > 0L }
+            ?: resolvedSms?.timestamp?.takeIf { it > 0L }
+            ?: if (resolvedRawBody.isNotBlank()) expense.transactionDateMillis.coerceAtLeast(1L) else 0L
+        val cleanLinkedRawSms = expense.linkedRawSmsMessages
+            .map { it.trim().take(2200) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(20)
         val movePayload = mapOf(
             "userId" to expense.userId.ifBlank { uid },
             "userName" to expense.userName.ifBlank { "Me" }.take(100),
@@ -1672,6 +1863,10 @@ class OneFamilyRepository(
             "visibility" to if (movingToShared) "SHARED" else "PERSONAL",
             "smsSignature" to expense.smsSignature.take(200),
             "linkedSmsSignatures" to cleanLinkedSigs,
+            "rawSmsSender" to resolvedRawSender,
+            "rawSmsBody" to resolvedRawBody,
+            "rawSmsReceivedAtMillis" to resolvedRawTs,
+            "linkedRawSmsMessages" to cleanLinkedRawSms,
             "referenceNumber" to expense.referenceNumber.take(100),
             "isExcludedFromExpense" to expense.isExcludedFromExpense,
             "refundedAmount" to expense.refundedAmount.coerceIn(0.0, expense.amount.coerceAtLeast(0.01)),
@@ -1686,6 +1881,46 @@ class OneFamilyRepository(
             val moveBatch = db.batch()
             moveBatch.set(targetDocRef, movePayload)
             moveBatch.delete(sourceDocRef)
+            if (resolvedRawBody.isNotBlank() && expense.userId.ifBlank { uid } == uid) {
+                val rawSmsDocId = buildRawSmsDocId(
+                    signature = expense.smsSignature.ifBlank { docId },
+                    sender = resolvedRawSender,
+                    body = resolvedRawBody,
+                    receivedAtMillis = resolvedRawTs.coerceAtLeast(1L)
+                )
+                val targetRawRef = if (movingToShared) {
+                    db.collection("households").document(household.id)
+                        .collection("raw_sms").document(rawSmsDocId)
+                } else {
+                    db.collection("users").document(uid)
+                        .collection("raw_sms").document(rawSmsDocId)
+                }
+                val sourceRawRef = if (!movingToShared && expense.householdId.isNotBlank()) {
+                    db.collection("households").document(expense.householdId)
+                        .collection("raw_sms").document(rawSmsDocId)
+                } else {
+                    db.collection("users").document(uid)
+                        .collection("raw_sms").document(rawSmsDocId)
+                }
+                moveBatch.set(
+                    targetRawRef,
+                    buildRawSmsPayload(
+                        uid = uid,
+                        userName = expense.userName,
+                        householdId = targetHouseholdId,
+                        smsSignature = expense.smsSignature.ifBlank { rawSmsDocId },
+                        sender = resolvedRawSender,
+                        body = resolvedRawBody,
+                        receivedAtMillis = resolvedRawTs.coerceAtLeast(1L),
+                        linkedTransactionId = docId,
+                        smsCategory = "TRANSACTION",
+                        bankName = expense.accountName,
+                        isShared = movingToShared,
+                        memberUids = memberUids
+                    )
+                )
+                moveBatch.delete(sourceRawRef)
+            }
             moveBatch.commit().await()
         } catch (e: CancellationException) {
             throw e
@@ -1748,6 +1983,20 @@ class OneFamilyRepository(
             .filter { it.isNotBlank() }
             .distinct()
             .take(20)
+        val resolvedSms = LocalAccountDataStore.getSmsMessageForTransaction(expense)
+        val resolvedRawBody = expense.rawSmsBody.trim().ifBlank { resolvedSms?.body.orEmpty() }.take(2000)
+        val resolvedRawSender = expense.rawSmsSender.trim()
+            .ifBlank { resolvedSms?.sender.orEmpty() }
+            .ifBlank { if (resolvedRawBody.isNotBlank()) "SMS" else "" }
+            .take(100)
+        val resolvedRawTs = expense.rawSmsReceivedAtMillis.takeIf { it > 0L }
+            ?: resolvedSms?.timestamp?.takeIf { it > 0L }
+            ?: if (resolvedRawBody.isNotBlank()) expense.transactionDateMillis.coerceAtLeast(1L) else 0L
+        val cleanLinkedRawSms = expense.linkedRawSmsMessages
+            .map { it.trim().take(2200) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(20)
         val payload = mapOf(
             "userId" to expense.userId.ifBlank { uid },
             "userName" to expense.userName.ifBlank { "Me" }.take(100),
@@ -1763,6 +2012,10 @@ class OneFamilyRepository(
             "visibility" to if (isShared) "SHARED" else "PERSONAL",
             "smsSignature" to expense.smsSignature.take(200),
             "linkedSmsSignatures" to cleanLinkedSigs,
+            "rawSmsSender" to resolvedRawSender,
+            "rawSmsBody" to resolvedRawBody,
+            "rawSmsReceivedAtMillis" to resolvedRawTs,
+            "linkedRawSmsMessages" to cleanLinkedRawSms,
             "referenceNumber" to expense.referenceNumber.take(100),
             "isExcludedFromExpense" to expense.isExcludedFromExpense,
             "refundedAmount" to expense.refundedAmount.coerceIn(0.0, expense.amount.coerceAtLeast(0.01)),
@@ -1835,19 +2088,45 @@ class OneFamilyRepository(
                 .collection("personal_expenses").document(primaryTx.id)
         }
 
-        primaryDocRef.update(
-            mapOf(
-                "linkedSmsSignatures" to combinedSignatures,
-                "tags" to combinedTags,
-                "notes" to combinedNotes,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val combinedLinkedRawSms = buildList {
+            addAll(primaryTx.linkedRawSmsMessages)
+            LocalAccountDataStore.getSmsMessageForTransaction(duplicateTx)?.let { dupSms ->
+                val formatted = LocalAccountDataStore.formatRawSmsEntry(dupSms.sender, dupSms.body)
+                if (formatted.isNotBlank()) add(formatted)
+            }
+            addAll(duplicateTx.linkedRawSmsMessages)
+        }.distinct().take(20)
+
+        val primaryResolvedSms = if (primaryTx.rawSmsBody.isBlank()) {
+            LocalAccountDataStore.getSmsMessageForTransaction(primaryTx)
+        } else {
+            null
+        }
+
+        val primaryUpdate = buildMap<String, Any> {
+            put("linkedSmsSignatures", combinedSignatures)
+            put("linkedRawSmsMessages", combinedLinkedRawSms)
+            put("tags", combinedTags)
+            put("notes", combinedNotes)
+            if (primaryResolvedSms != null) {
+                put("rawSmsSender", primaryResolvedSms.sender.trim().ifBlank { "SMS" }.take(100))
+                put("rawSmsBody", primaryResolvedSms.body.trim().take(2000))
+                put("rawSmsReceivedAtMillis", primaryResolvedSms.timestamp.takeIf { it > 0L } ?: primaryTx.transactionDateMillis)
+            }
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+
+        primaryDocRef.update(primaryUpdate).await()
 
         deleteExpense(duplicateTx).getOrThrow()
 
         primaryTx.copy(
             linkedSmsSignatures = combinedSignatures,
+            linkedRawSmsMessages = combinedLinkedRawSms,
+            rawSmsSender = primaryTx.rawSmsSender.ifBlank { primaryResolvedSms?.sender.orEmpty() },
+            rawSmsBody = primaryTx.rawSmsBody.ifBlank { primaryResolvedSms?.body.orEmpty() },
+            rawSmsReceivedAtMillis = primaryTx.rawSmsReceivedAtMillis.takeIf { it > 0L }
+                ?: (primaryResolvedSms?.timestamp ?: 0L),
             tags = combinedTags,
             notes = combinedNotes,
             updatedAt = com.google.firebase.Timestamp.now()
@@ -1878,6 +2157,7 @@ class OneFamilyRepository(
             primaryDocRef.update(
                 mapOf(
                     "linkedSmsSignatures" to emptyList<String>(),
+                    "linkedRawSmsMessages" to emptyList<String>(),
                     "tags" to cleanedPrimary.tags,
                     "notes" to cleanedPrimary.notes,
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -2265,7 +2545,13 @@ class OneFamilyRepository(
         isHidden: Boolean? = null,
         explicitId: String? = null,
         updateBalance: Boolean = true,
-        updateCreditLimit: Boolean = true
+        updateCreditLimit: Boolean = true,
+        balanceSmsSender: String? = null,
+        balanceSmsBody: String? = null,
+        balanceSmsReceivedAtMillis: Long? = null,
+        balanceSmsSignature: String? = null,
+        isBalanceOnlySmsAlert: Boolean = false,
+        householdIdForPrune: String? = null
     ): Result<String> = runCatching {
         if (isLocalMode()) {
             val uid = requireLocalUserId()
@@ -2290,7 +2576,12 @@ class OneFamilyRepository(
                 isHidden = isHidden,
                 explicitId = explicitId,
                 updateBalance = updateBalance,
-                updateCreditLimit = updateCreditLimit
+                updateCreditLimit = updateCreditLimit,
+                balanceSmsSender = balanceSmsSender,
+                balanceSmsBody = balanceSmsBody,
+                balanceSmsReceivedAtMillis = balanceSmsReceivedAtMillis,
+                balanceSmsSignature = balanceSmsSignature,
+                isBalanceOnlySmsAlert = isBalanceOnlySmsAlert
             )
         }
         val uid = requireUserId()
@@ -2302,6 +2593,7 @@ class OneFamilyRepository(
             .take(64)
             .ifBlank { UUID.randomUUID().toString().take(16) }
 
+        val hasIncomingBalanceSms = !balanceSmsBody.isNullOrBlank()
         val lastApplied = firestoreAccountTimestampMap[docKey] ?: Long.MIN_VALUE
         val lastBalanceApplied = firestoreAccountBalanceTimestampMap[docKey] ?: Long.MIN_VALUE
         val canApplyBalance = updateBalance && (
@@ -2312,7 +2604,8 @@ class OneFamilyRepository(
         if (asOfTimestampMillis != Long.MAX_VALUE &&
             lastApplied != Long.MAX_VALUE &&
             asOfTimestampMillis < lastApplied &&
-            !canApplyBalance
+            !canApplyBalance &&
+            !hasIncomingBalanceSms
         ) {
             return@runCatching docKey
         }
@@ -2370,6 +2663,66 @@ class OneFamilyRepository(
                 .coerceIn(1L, 100L)
             val resolvedHidden = isHidden ?: sourceSnap?.getBoolean("isHidden") ?: false
 
+            // Merge & retain ONLY the latest 3 balance raw SMS entries; unlink & delete older balance-only SMS
+            @Suppress("UNCHECKED_CAST")
+            val existingRecentEntries = (sourceSnap?.get("recentBalanceSmsEntries") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+                .ifEmpty {
+                    val legacyBody = sourceSnap?.getString("lastBalanceSmsBody").orEmpty().trim()
+                    if (legacyBody.isNotBlank()) {
+                        listOf(
+                            FinancialAccount.formatBalanceSmsEntry(
+                                com.example.data.model.AccountBalanceSmsRecord(
+                                    receivedAtMillis = sourceSnap?.getLong("lastBalanceSmsReceivedAtMillis") ?: 0L,
+                                    signature = "",
+                                    sender = sourceSnap?.getString("lastBalanceSmsSender").orEmpty().ifBlank { "Bank SMS" },
+                                    body = legacyBody,
+                                    isBalanceOnlyAlert = false
+                                )
+                            )
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+            val incomingBalanceRecords = if (hasIncomingBalanceSms) {
+                val cleanBody = balanceSmsBody!!.trim().take(2000)
+                val cleanSender = balanceSmsSender?.trim().orEmpty().ifBlank { "Bank SMS" }.take(100)
+                val resolvedTs = (balanceSmsReceivedAtMillis ?: asOfTimestampMillis.takeIf { it != Long.MAX_VALUE } ?: System.currentTimeMillis()).coerceAtLeast(0L)
+                val resolvedSig = balanceSmsSignature?.trim().orEmpty().ifBlank {
+                    com.example.data.sms.SmsInboxReader.buildSmsContentKey(cleanBody, resolvedTs)
+                }
+                listOf(
+                    com.example.data.model.AccountBalanceSmsRecord(
+                        receivedAtMillis = resolvedTs,
+                        signature = resolvedSig,
+                        sender = cleanSender,
+                        body = cleanBody,
+                        isBalanceOnlyAlert = isBalanceOnlySmsAlert
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            val (keptBalanceRecords, droppedBalanceRecords) = FinancialAccount.mergeAndPruneBalanceSms(
+                existingEntries = existingRecentEntries,
+                incomingRecords = incomingBalanceRecords
+            )
+            val formattedRecentEntries = keptBalanceRecords
+                .map { FinancialAccount.formatBalanceSmsEntry(it) }
+                .filter { it.isNotBlank() }
+                .take(FinancialAccount.MAX_RECENT_BALANCE_SMS)
+            val latestBalanceRecord = keptBalanceRecords.firstOrNull()
+            val resolvedLastBalSender = latestBalanceRecord?.sender?.take(100)
+                ?: sourceSnap?.getString("lastBalanceSmsSender").orEmpty().take(100)
+            val resolvedLastBalBody = latestBalanceRecord?.body?.take(2000)
+                ?: sourceSnap?.getString("lastBalanceSmsBody").orEmpty().take(2000)
+            val resolvedLastBalTs = (latestBalanceRecord?.receivedAtMillis
+                ?: sourceSnap?.getLong("lastBalanceSmsReceivedAtMillis")
+                ?: 0L).coerceAtLeast(0L)
+
             val payload = hashMapOf<String, Any>(
                 "userId" to uid,
                 "name" to name.trim().ifBlank { bankName }.take(100),
@@ -2388,6 +2741,10 @@ class OneFamilyRepository(
                 "alertThresholdPercent" to resolvedAlertPct,
                 "isHidden" to resolvedHidden,
                 "isSharedVisible" to isSharedVisible,
+                "lastBalanceSmsSender" to resolvedLastBalSender,
+                "lastBalanceSmsBody" to resolvedLastBalBody,
+                "lastBalanceSmsReceivedAtMillis" to resolvedLastBalTs,
+                "recentBalanceSmsEntries" to formattedRecentEntries,
                 "createdAt" to (sourceSnap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -2396,6 +2753,35 @@ class OneFamilyRepository(
             if (virtSnap != null && virtSlug != docKey) {
                 withTimeoutOrNull(2_000L) {
                     db.collection("users").document(uid).collection("accounts").document(virtSlug).delete().await()
+                }
+            }
+
+            // Delete any dropped older balance-only raw SMS records locally and in Firestore
+            val droppedBalanceAlerts = droppedBalanceRecords.filter { it.isBalanceOnlyAlert }
+            if (droppedBalanceAlerts.isNotEmpty()) {
+                val droppedSigs = droppedBalanceAlerts.mapNotNull { it.signature.takeIf { s -> s.isNotBlank() } }
+                if (droppedSigs.isNotEmpty()) {
+                    LocalAccountDataStore.pruneOlderBalanceSmsFromCache(droppedSigs)
+                }
+                val cleanHid = householdIdForPrune?.trim().orEmpty().takeIf { it.isNotBlank() && !it.startsWith("local_") }.orEmpty()
+                val pruneBatch = db.batch()
+                var pruneOps = 0
+                for (older in droppedBalanceAlerts) {
+                    val olderDocId = buildRawSmsDocId(
+                        signature = older.signature,
+                        sender = older.sender,
+                        body = older.body,
+                        receivedAtMillis = older.receivedAtMillis.coerceAtLeast(1L)
+                    )
+                    pruneBatch.delete(db.collection("users").document(uid).collection("raw_sms").document(olderDocId))
+                    pruneOps++
+                    if (cleanHid.isNotBlank()) {
+                        pruneBatch.delete(db.collection("households").document(cleanHid).collection("raw_sms").document(olderDocId))
+                        pruneOps++
+                    }
+                }
+                if (pruneOps > 0) {
+                    runCatching { withTimeoutOrNull(4_000L) { pruneBatch.commit().await() } }
                 }
             }
             docRef.id
@@ -2414,7 +2800,9 @@ class OneFamilyRepository(
      */
     suspend fun applyAccountBalanceUpdates(
         updates: List<com.ritesh.parser.core.ParsedBalanceUpdate>,
-        isSharedVisible: Boolean = true
+        isSharedVisible: Boolean = true,
+        household: Household? = null,
+        userName: String = ""
     ): Result<Int> = runCatching {
         if (updates.isEmpty()) return@runCatching 0
         if (isLocalMode()) {
@@ -2426,6 +2814,13 @@ class OneFamilyRepository(
             )
         }
         val uid = requireUserId()
+        val effectiveHouseholdId = household?.id.orEmpty().takeIf { it.isNotBlank() && !it.startsWith("local_") }.orEmpty()
+        val householdMembers = if (effectiveHouseholdId.isNotBlank() && household != null) {
+            (household.memberUids + uid).distinct().take(20)
+        } else {
+            listOf(uid)
+        }
+        val resolvedUserName = userName.trim().ifBlank { "Member" }
         val existingAccounts = withTimeoutOrNull(4_000L) {
             db.collection("users")
                 .document(uid)
@@ -2474,6 +2869,13 @@ class OneFamilyRepository(
                 }
             }
 
+            val balSig = com.example.data.sms.SmsInboxReader.buildSmsContentKey(update.smsBody, update.timestamp)
+            val isPureBalanceAlert = com.ritesh.parser.core.bank.BankParserFactory.parseSms(
+                smsBody = update.smsBody,
+                sender = update.sender,
+                timestamp = update.timestamp
+            ) == null
+
             runCatching {
                 upsertAccount(
                     name = matchedExisting?.name
@@ -2487,8 +2889,43 @@ class OneFamilyRepository(
                     asOfTimestampMillis = update.timestamp,
                     explicitId = matchedExisting?.id,
                     updateBalance = true,
-                    updateCreditLimit = update.creditLimit != null
+                    updateCreditLimit = update.creditLimit != null,
+                    balanceSmsSender = update.sender,
+                    balanceSmsBody = update.smsBody,
+                    balanceSmsReceivedAtMillis = update.timestamp,
+                    balanceSmsSignature = balSig,
+                    isBalanceOnlySmsAlert = isPureBalanceAlert,
+                    householdIdForPrune = effectiveHouseholdId.takeIf { it.isNotBlank() }
                 )
+                if (isPureBalanceAlert && update.smsBody.isNotBlank()) {
+                    val rawDocId = buildRawSmsDocId(
+                        signature = balSig,
+                        sender = update.sender,
+                        body = update.smsBody,
+                        receivedAtMillis = update.timestamp.coerceAtLeast(1L)
+                    )
+                    val targetShared = effectiveHouseholdId.isNotBlank()
+                    val rawRef = if (targetShared) {
+                        db.collection("households").document(effectiveHouseholdId).collection("raw_sms").document(rawDocId)
+                    } else {
+                        db.collection("users").document(uid).collection("raw_sms").document(rawDocId)
+                    }
+                    val rawPayload = buildRawSmsPayload(
+                        uid = uid,
+                        userName = resolvedUserName,
+                        householdId = if (targetShared) effectiveHouseholdId else "",
+                        smsSignature = balSig,
+                        sender = update.sender,
+                        body = update.smsBody,
+                        receivedAtMillis = update.timestamp.coerceAtLeast(1L),
+                        linkedTransactionId = "",
+                        smsCategory = "BALANCE",
+                        bankName = bankClean,
+                        isShared = targetShared,
+                        memberUids = if (targetShared) householdMembers else listOf(uid)
+                    )
+                    runCatching { withTimeoutOrNull(4_000L) { rawRef.set(rawPayload).await() } }
+                }
                 applied++
             }
         }
@@ -2756,6 +3193,19 @@ class OneFamilyRepository(
             }
             deleteDocsInBatches(accountsDocs, accountsPath)
 
+            val personalRawSmsPath = "users/$uid/raw_sms"
+            val personalRawSmsDocs = try {
+                withTimeoutOrNull(4_000L) {
+                    userRef.collection("raw_sms").get().await().documents
+                }.orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, personalRawSmsPath)
+                emptyList()
+            }
+            deleteDocsInBatches(personalRawSmsDocs, personalRawSmsPath)
+
             // 2. Discover all households where user is a member (plus activeHouseholdId if set)
             val userSnap = try {
                 withTimeoutOrNull(3_000L) { userRef.get().await() }
@@ -2836,10 +3286,28 @@ class OneFamilyRepository(
                     emptyList()
                 }
 
+                val sharedRawSmsPath = "households/$hid/raw_sms"
+                val sharedRawSmsDocs = try {
+                    withTimeoutOrNull(4_000L) {
+                        db.collection("households").document(hid)
+                            .collection("raw_sms")
+                            .whereArrayContains("memberUids", uid)
+                            .get()
+                            .await()
+                            .documents
+                    }.orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.LIST, sharedRawSmsPath)
+                    emptyList()
+                }
+
                 val remainingMembers = hh.memberUids.filter { it.isNotBlank() && it != uid }
                 if (remainingMembers.isEmpty()) {
                     deleteDocsInBatches(sharedExpDocs, sharedExpPath)
                     deleteDocsInBatches(sharedBudDocs, sharedBudPath)
+                    deleteDocsInBatches(sharedRawSmsDocs, sharedRawSmsPath)
 
                     if (hh.joinCode.isNotBlank() && hh.ownerUid == uid) {
                         val codeRef = db.collection("household_codes").document(hh.joinCode)
@@ -2863,8 +3331,10 @@ class OneFamilyRepository(
                 } else {
                     val userAuthoredSharedExpenses = sharedExpDocs.filter { it.getString("userId") == uid }
                     val userAuthoredSharedBudgets = sharedBudDocs.filter { it.getString("userId") == uid }
+                    val userAuthoredSharedRawSms = sharedRawSmsDocs.filter { it.getString("userId") == uid }
                     deleteDocsInBatches(userAuthoredSharedExpenses, sharedExpPath)
                     deleteDocsInBatches(userAuthoredSharedBudgets, sharedBudPath)
+                    deleteDocsInBatches(userAuthoredSharedRawSms, sharedRawSmsPath)
 
                     val newOwnerUid = if (hh.ownerUid == uid) remainingMembers.first() else hh.ownerUid
                     if (hh.ownerUid == uid && hh.joinCode.isNotBlank()) {
@@ -2926,6 +3396,602 @@ class OneFamilyRepository(
             firestoreAccountBalanceTimestampMap.clear()
             LocalAccountDataStore.deleteAllUserData(uid, capturedEmail)
         }
+    }
+
+    // --- RAW SMS CLOUD SYNC, BACKFILL & HOUSEHOLD MEMBER PROPAGATION ---
+
+    data class RawSmsBackfillResult(
+        val updatedExpensesCount: Int = 0,
+        val uploadedRawSmsCount: Int = 0
+    ) {
+        val totalSyncedCount: Int get() = updatedExpensesCount + uploadedRawSmsCount
+    }
+
+    fun observePersonalRawSms(userId: String): Flow<List<RawSmsMessage>> {
+        if (isLocalMode(userId)) {
+            return LocalAccountDataStore.smsRawMessages.map { map ->
+                map.values.map { rec ->
+                    RawSmsMessage(
+                        id = buildRawSmsDocId(rec.signature, rec.sender, rec.body, rec.timestamp),
+                        userId = userId,
+                        smsSignature = rec.signature,
+                        sender = rec.sender,
+                        body = rec.body,
+                        receivedAtMillis = rec.timestamp,
+                        smsCategory = "TRANSACTION",
+                        visibility = "PERSONAL",
+                        memberUids = listOf(userId)
+                    )
+                }.sortedByDescending { it.receivedAtMillis }
+            }
+        }
+        val path = "users/$userId/raw_sms"
+        return db.collection("users").document(userId).collection("raw_sms")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RawSmsMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.receivedAtMillis }
+            }
+            .catch { error ->
+                logAndRethrow(error, OperationType.LIST, path)
+            }
+    }
+
+    fun observeSharedRawSms(householdId: String, userId: String): Flow<List<RawSmsMessage>> {
+        if (isLocalMode(userId) || householdId.startsWith("local_")) {
+            return observePersonalRawSms(userId)
+        }
+        val path = "households/$householdId/raw_sms"
+        return db.collection("households").document(householdId).collection("raw_sms")
+            .whereArrayContains("memberUids", userId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RawSmsMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.receivedAtMillis }
+            }
+            .catch { error ->
+                logAndRethrow(error, OperationType.LIST, path)
+            }
+    }
+
+    /**
+     * Auto-populates missing raw SMS fields (`rawSmsSender`, `rawSmsBody`, `rawSmsReceivedAtMillis`,
+     * `linkedRawSmsMessages`) onto existing personal & shared transactions AND uploads any unstored
+     * financial raw SMS records to `/users/{uid}/raw_sms` and `/households/{householdId}/raw_sms`.
+     * Designed to run seamlessly during every SMS sync/resync so previously synced transactions get
+     * their raw SMS backfilled in the cloud for all family members and web dashboards.
+     */
+    suspend fun backfillMissingRawSms(
+        scannedRawSms: List<ScannedRawSmsItem>,
+        userName: String,
+        household: Household?
+    ): Result<RawSmsBackfillResult> = runCatching {
+        if (isLocalMode()) {
+            val uid = requireLocalUserId()
+            val updatedLocal = LocalAccountDataStore.backfillMissingRawSms(uid, scannedRawSms)
+            return@runCatching RawSmsBackfillResult(
+                updatedExpensesCount = updatedLocal,
+                uploadedRawSmsCount = 0
+            )
+        }
+        val uid = requireUserId()
+        val effectiveHouseholdId = household?.id.orEmpty().takeIf { it.isNotBlank() && !it.startsWith("local_") }.orEmpty()
+        val householdMembers = if (effectiveHouseholdId.isNotBlank() && household != null) {
+            (household.memberUids + uid).distinct().take(20)
+        } else {
+            listOf(uid)
+        }
+
+        // Build lookup index combining freshly scanned inbox SMS + any locally cached raw SMS records
+        val bySignature = linkedMapOf<String, ScannedRawSmsItem>()
+        val byContentKey = mutableMapOf<String, ScannedRawSmsItem>()
+        val byAmountAndType = mutableMapOf<String, MutableList<ScannedRawSmsItem>>()
+
+        fun indexItem(item: ScannedRawSmsItem) {
+            val cleanBody = item.body.trim()
+            if (cleanBody.isBlank()) return
+            val cleanSig = item.signature.trim().removePrefix("sms_")
+            if (cleanSig.isNotBlank()) {
+                bySignature.putIfAbsent(cleanSig, item)
+                bySignature.putIfAbsent("sms_$cleanSig", item)
+                bySignature.putIfAbsent(item.signature.trim(), item)
+            }
+            if (item.receivedAtMillis > 0L) {
+                com.example.data.sms.SmsInboxReader.buildSmsAdjacentContentKeys(cleanBody, item.receivedAtMillis)
+                    .forEach { key -> byContentKey.putIfAbsent(key, item) }
+            }
+            if (item.amount > 0.0 && item.type.isNotBlank()) {
+                val amtKey = "${item.type.uppercase(java.util.Locale.US)}|${String.format(java.util.Locale.US, "%.2f", item.amount)}"
+                byAmountAndType.getOrPut(amtKey) { mutableListOf() }.add(item)
+            }
+        }
+
+        scannedRawSms.forEach(::indexItem)
+        LocalAccountDataStore.getAllCachedSmsRecords().forEach { (sig, rec) ->
+            if (rec.body.isNotBlank() &&
+                !rec.sender.equals("Cash", ignoreCase = true) &&
+                !com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(rec.body)
+            ) {
+                val cleanSig = sig.trim().removePrefix("sms_")
+                if (!bySignature.containsKey(cleanSig)) {
+                    indexItem(
+                        ScannedRawSmsItem(
+                            signature = cleanSig.ifBlank { sig },
+                            sender = rec.sender.ifBlank { "SMS" },
+                            body = rec.body,
+                            receivedAtMillis = rec.timestamp.coerceAtLeast(1L),
+                            smsCategory = "TRANSACTION"
+                        )
+                    )
+                }
+            }
+        }
+
+        if (bySignature.isEmpty() && scannedRawSms.isEmpty()) {
+            return@runCatching RawSmsBackfillResult()
+        }
+
+        // 1. Fetch existing personal & shared transactions plus existing raw_sms docs
+        val personalExpDocs = runCatching {
+            withTimeoutOrNull(8_000L) {
+                db.collection("users").document(uid).collection("personal_expenses").get().await().documents
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+
+        val sharedExpDocs = if (effectiveHouseholdId.isNotBlank()) {
+            runCatching {
+                withTimeoutOrNull(8_000L) {
+                    db.collection("households").document(effectiveHouseholdId)
+                        .collection("shared_expenses")
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .documents
+                }.orEmpty()
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val existingPersonalRawIds = runCatching {
+            withTimeoutOrNull(6_000L) {
+                db.collection("users").document(uid).collection("raw_sms").get().await().documents
+            }.orEmpty()
+        }.getOrDefault(emptyList()).associateBy { it.id }
+
+        val existingSharedRawDocs = if (effectiveHouseholdId.isNotBlank()) {
+            runCatching {
+                withTimeoutOrNull(6_000L) {
+                    db.collection("households").document(effectiveHouseholdId)
+                        .collection("raw_sms")
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .documents
+                }.orEmpty()
+            }.getOrDefault(emptyList()).associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+
+        fun resolveItemForTransaction(tx: ExpenseTransaction): ScannedRawSmsItem? {
+            val sig = tx.smsSignature.trim()
+            val cleanSig = sig.removePrefix("sms_")
+            val cleanDocId = tx.id.trim().removePrefix("sms_")
+            bySignature[sig]?.let { return it }
+            if (cleanSig.isNotBlank()) bySignature[cleanSig]?.let { return it }
+            if (tx.id.startsWith("sms_") && cleanDocId.isNotBlank()) {
+                bySignature[cleanDocId]?.let { return it }
+            }
+            val notesBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
+            if (notesBody.isNotBlank() && tx.transactionDateMillis > 0L) {
+                com.example.data.sms.SmsInboxReader.buildSmsAdjacentContentKeys(notesBody, tx.transactionDateMillis)
+                    .firstNotNullOfOrNull { byContentKey[it] }
+                    ?.let { return it }
+            }
+            // Fallback match for transactions created by an older signature format:
+            // same userId + same type + exact amount + (matching reference OR timestamp within ±5 min)
+            val amtKey = "${tx.type.uppercase(java.util.Locale.US)}|${String.format(java.util.Locale.US, "%.2f", tx.amount)}"
+            val candidates = byAmountAndType[amtKey].orEmpty()
+            if (candidates.isNotEmpty()) {
+                val txRef = tx.referenceNumber.trim()
+                if (txRef.isNotBlank()) {
+                    candidates.firstOrNull {
+                        it.referenceNumber.equals(txRef, ignoreCase = true) &&
+                            kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) <= 86_400_000L
+                    }?.let { return it }
+                }
+                candidates
+                    .filter { kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) <= 300_000L }
+                    .minByOrNull { kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) }
+                    ?.let { return it }
+            }
+            return null
+        }
+
+        // Track linked transaction scope per rawSmsDocId so raw_sms goes into the matching scope
+        data class LinkedScopeInfo(
+            val txId: String,
+            val isShared: Boolean,
+            val bankName: String
+        )
+        val rawDocScopeMap = mutableMapOf<String, LinkedScopeInfo>()
+        val expenseUpdates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        val extraRawItemsFromExpenses = mutableListOf<ScannedRawSmsItem>()
+
+        fun processExpenseDocs(docs: List<DocumentSnapshot>, isSharedCollection: Boolean) {
+            for (doc in docs) {
+                val tx = doc.toObject(ExpenseTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: continue
+                if (tx.userId != uid) continue
+
+                val matched = resolveItemForTransaction(tx)
+                val existingRawBody = tx.rawSmsBody.trim()
+                val resolvedBody = existingRawBody.ifBlank { matched?.body?.trim().orEmpty() }.take(2000)
+                val resolvedSender = tx.rawSmsSender.trim()
+                    .ifBlank { matched?.sender?.trim().orEmpty() }
+                    .ifBlank { if (resolvedBody.isNotBlank()) "SMS" else "" }
+                    .take(100)
+                val resolvedTs = tx.rawSmsReceivedAtMillis.takeIf { it > 0L }
+                    ?: matched?.receivedAtMillis?.takeIf { it > 0L }
+                    ?: if (resolvedBody.isNotBlank()) tx.transactionDateMillis.coerceAtLeast(1L) else 0L
+
+                val resolvedLinkedRaw = if (tx.linkedSmsSignatures.isNotEmpty()) {
+                    buildList {
+                        addAll(tx.linkedRawSmsMessages)
+                        tx.linkedSmsSignatures.forEach { lSig ->
+                            val cleanLSig = lSig.trim().removePrefix("sms_")
+                            val lItem = bySignature[lSig] ?: bySignature[cleanLSig]
+                            if (lItem != null) {
+                                val formatted = LocalAccountDataStore.formatRawSmsEntry(lItem.sender, lItem.body)
+                                if (formatted.isNotBlank()) add(formatted)
+                            }
+                        }
+                    }.distinct().take(20)
+                } else {
+                    tx.linkedRawSmsMessages
+                }
+
+                val needsRawBackfill = existingRawBody.isBlank() && resolvedBody.isNotBlank()
+                val needsLinkedBackfill = resolvedLinkedRaw.size > tx.linkedRawSmsMessages.size
+                val needsMemberSync = isSharedCollection &&
+                    effectiveHouseholdId.isNotBlank() &&
+                    householdMembers.any { it !in tx.memberUids }
+
+                if (needsRawBackfill || needsLinkedBackfill || needsMemberSync) {
+                    val updateMap = buildMap<String, Any> {
+                        if (needsRawBackfill) {
+                            put("rawSmsSender", resolvedSender)
+                            put("rawSmsBody", resolvedBody)
+                            put("rawSmsReceivedAtMillis", resolvedTs)
+                        }
+                        if (needsLinkedBackfill) {
+                            put("linkedRawSmsMessages", resolvedLinkedRaw)
+                        }
+                        if (needsMemberSync) {
+                            put("memberUids", householdMembers)
+                        }
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    expenseUpdates.add(doc.reference to updateMap)
+                }
+
+                if (resolvedBody.isNotBlank()) {
+                    val effectiveSig = tx.smsSignature.ifBlank { matched?.signature.orEmpty() }.ifBlank { doc.id }
+                    val rawDocId = buildRawSmsDocId(
+                        signature = effectiveSig,
+                        sender = resolvedSender,
+                        body = resolvedBody,
+                        receivedAtMillis = resolvedTs.coerceAtLeast(1L)
+                    )
+                    rawDocScopeMap[rawDocId] = LinkedScopeInfo(
+                        txId = doc.id,
+                        isShared = isSharedCollection && effectiveHouseholdId.isNotBlank(),
+                        bankName = matched?.bankName?.ifBlank { tx.accountName } ?: tx.accountName
+                    )
+                    if (matched == null) {
+                        extraRawItemsFromExpenses.add(
+                            ScannedRawSmsItem(
+                                signature = effectiveSig,
+                                sender = resolvedSender,
+                                body = resolvedBody,
+                                receivedAtMillis = resolvedTs.coerceAtLeast(1L),
+                                smsCategory = "TRANSACTION",
+                                bankName = tx.accountName
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        processExpenseDocs(personalExpDocs, isSharedCollection = false)
+        processExpenseDocs(sharedExpDocs, isSharedCollection = true)
+
+        var updatedExpensesCount = 0
+        for (chunk in expenseUpdates.chunked(300)) {
+            val batch = db.batch()
+            chunk.forEach { (ref, map) -> batch.update(ref, map) }
+            runCatching {
+                withTimeoutOrNull(10_000L) { batch.commit().await() }
+                updatedExpensesCount += chunk.size
+            }
+        }
+
+        // 2. Upload all missing (or stale-memberUids) raw SMS records into raw_sms collection
+        val uniqueItemsByDocId = linkedMapOf<String, ScannedRawSmsItem>()
+        (scannedRawSms + extraRawItemsFromExpenses + bySignature.values).forEach { item ->
+            val cleanBody = item.body.trim()
+            if (cleanBody.isBlank()) return@forEach
+            val docId = buildRawSmsDocId(
+                signature = item.signature,
+                sender = item.sender,
+                body = cleanBody,
+                receivedAtMillis = item.receivedAtMillis.coerceAtLeast(1L)
+            )
+            uniqueItemsByDocId.putIfAbsent(docId, item)
+        }
+
+        val rawSmsWrites = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        for ((docId, item) in uniqueItemsByDocId) {
+            val scopeInfo = rawDocScopeMap[docId]
+            val targetShared = when {
+                scopeInfo != null -> scopeInfo.isShared && effectiveHouseholdId.isNotBlank()
+                else -> effectiveHouseholdId.isNotBlank()
+            }
+            val existingDoc = if (targetShared) existingSharedRawDocs[docId] else existingPersonalRawIds[docId]
+            val existingOwnerUid = existingDoc?.getString("userId").orEmpty()
+            if (existingDoc != null && existingOwnerUid.isNotBlank() && existingOwnerUid != uid) {
+                continue
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingMembers = (existingDoc?.get("memberUids") as? List<String>).orEmpty()
+            val existingLinkedTxId = existingDoc?.getString("linkedTransactionId").orEmpty()
+            val desiredLinkedTxId = scopeInfo?.txId ?: existingLinkedTxId
+            val needsWrite = existingDoc == null ||
+                (targetShared && householdMembers.any { it !in existingMembers }) ||
+                (desiredLinkedTxId.isNotBlank() && existingLinkedTxId.isBlank())
+
+            if (!needsWrite) continue
+
+            val targetRef = if (targetShared) {
+                db.collection("households").document(effectiveHouseholdId).collection("raw_sms").document(docId)
+            } else {
+                db.collection("users").document(uid).collection("raw_sms").document(docId)
+            }
+            val payload = buildRawSmsPayload(
+                uid = uid,
+                userName = userName,
+                householdId = if (targetShared) effectiveHouseholdId else "",
+                smsSignature = item.signature.ifBlank { docId },
+                sender = item.sender,
+                body = item.body,
+                receivedAtMillis = item.receivedAtMillis.coerceAtLeast(1L),
+                linkedTransactionId = desiredLinkedTxId,
+                smsCategory = item.smsCategory,
+                bankName = scopeInfo?.bankName?.ifBlank { item.bankName } ?: item.bankName,
+                isShared = targetShared,
+                memberUids = if (targetShared) householdMembers else listOf(uid),
+                existingCreatedAt = existingDoc?.getTimestamp("createdAt")
+            )
+            rawSmsWrites.add(targetRef to payload)
+        }
+
+        var uploadedRawSmsCount = 0
+        for (chunk in rawSmsWrites.chunked(300)) {
+            val batch = db.batch()
+            chunk.forEach { (ref, payload) -> batch.set(ref, payload) }
+            runCatching {
+                withTimeoutOrNull(10_000L) { batch.commit().await() }
+                uploadedRawSmsCount += chunk.size
+            }
+        }
+
+        // 3. Enforce latest-3 balance-only raw SMS cap per account: delete any older BALANCE raw_sms docs
+        //    owned by this user from both personal and shared raw_sms collections.
+        data class BalanceRawCandidate(
+            val ref: com.google.firebase.firestore.DocumentReference,
+            val accountBucket: String,
+            val receivedAtMillis: Long,
+            val signature: String
+        )
+        fun resolveBalanceBucket(bankName: String, sender: String, body: String, ts: Long, explicitAccountKey: String = ""): String {
+            if (explicitAccountKey.isNotBlank()) return explicitAccountKey.lowercase()
+            val parsedBal = runCatching {
+                com.ritesh.parser.core.bank.BankParserFactory.parseBalanceSms(body, sender, ts)
+            }.getOrNull()
+            if (parsedBal != null) {
+                return "${parsedBal.bankName.lowercase()}|${parsedBal.isFromCard}|${parsedBal.accountNumber.orEmpty()}"
+            }
+            val digitsMatch = Regex("(?:a/c|acct|account|card|xx|x{2,})\\D{0,6}(\\d{4})", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.getOrNull(1).orEmpty()
+            return "${bankName.trim().lowercase().ifBlank { sender.trim().lowercase() }}|$digitsMatch"
+        }
+
+        val balanceDocsToEvaluate = linkedMapOf<String, BalanceRawCandidate>()
+        fun registerBalanceDoc(
+            ref: com.google.firebase.firestore.DocumentReference,
+            doc: DocumentSnapshot
+        ) {
+            if (doc.getString("userId") != uid) return
+            if (!doc.getString("smsCategory").equals("BALANCE", ignoreCase = true)) return
+            if (!doc.getString("linkedTransactionId").isNullOrBlank()) return
+            val body = doc.getString("body").orEmpty()
+            val sender = doc.getString("sender").orEmpty()
+            val bank = doc.getString("bankName").orEmpty()
+            val ts = doc.getLong("receivedAtMillis") ?: 0L
+            val sig = doc.getString("smsSignature").orEmpty()
+            balanceDocsToEvaluate[ref.path] = BalanceRawCandidate(
+                ref = ref,
+                accountBucket = resolveBalanceBucket(bank, sender, body, ts),
+                receivedAtMillis = ts,
+                signature = sig
+            )
+        }
+        existingPersonalRawIds.values.forEach { doc -> registerBalanceDoc(doc.reference, doc) }
+        existingSharedRawDocs.values.forEach { doc -> registerBalanceDoc(doc.reference, doc) }
+        for ((ref, payload) in rawSmsWrites) {
+            if ((payload["smsCategory"] as? String).equals("BALANCE", ignoreCase = true) &&
+                (payload["linkedTransactionId"] as? String).isNullOrBlank()
+            ) {
+                val body = (payload["body"] as? String).orEmpty()
+                val sender = (payload["sender"] as? String).orEmpty()
+                val bank = (payload["bankName"] as? String).orEmpty()
+                val ts = (payload["receivedAtMillis"] as? Number)?.toLong() ?: 0L
+                val sig = (payload["smsSignature"] as? String).orEmpty()
+                balanceDocsToEvaluate[ref.path] = BalanceRawCandidate(
+                    ref = ref,
+                    accountBucket = resolveBalanceBucket(bank, sender, body, ts),
+                    receivedAtMillis = ts,
+                    signature = sig
+                )
+            }
+        }
+
+        val staleBalanceDocRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+        val staleBalanceSignatures = mutableListOf<String>()
+        balanceDocsToEvaluate.values
+            .groupBy { it.accountBucket }
+            .forEach { (_, items) ->
+                items.sortedByDescending { it.receivedAtMillis }
+                    .drop(FinancialAccount.MAX_RECENT_BALANCE_SMS)
+                    .forEach { stale ->
+                        staleBalanceDocRefs.add(stale.ref)
+                        if (stale.signature.isNotBlank()) staleBalanceSignatures.add(stale.signature)
+                    }
+            }
+        if (staleBalanceSignatures.isNotEmpty()) {
+            LocalAccountDataStore.pruneOlderBalanceSmsFromCache(staleBalanceSignatures)
+        }
+        for (chunk in staleBalanceDocRefs.chunked(300)) {
+            val delBatch = db.batch()
+            chunk.forEach { ref -> delBatch.delete(ref) }
+            runCatching { withTimeoutOrNull(8_000L) { delBatch.commit().await() } }
+        }
+
+        RawSmsBackfillResult(
+            updatedExpensesCount = updatedExpensesCount,
+            uploadedRawSmsCount = uploadedRawSmsCount
+        )
+    }
+
+    /**
+     * Propagates the current household's `memberUids` roster onto any `shared_expenses`,
+     * `category_budgets`, and `raw_sms` documents whose denormalized `memberUids` is out of date,
+     * ensuring newly joined family members can see all historical shared transactions and raw SMS.
+     */
+    suspend fun syncHouseholdMemberUidsOnSharedData(household: Household): Result<Int> = runCatching {
+        if (isLocalMode() || household.id.isBlank() || household.id.startsWith("local_")) {
+            return@runCatching 0
+        }
+        val uid = requireUserId()
+        if (uid !in household.memberUids) return@runCatching 0
+        val desiredMembers = household.memberUids.filter { it.isNotBlank() }.distinct().take(20)
+        if (desiredMembers.size <= 1) return@runCatching 0
+
+        val desiredSet = desiredMembers.toSet()
+        val hhRef = db.collection("households").document(household.id)
+        val pendingUpdates = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+
+        for (subcol in listOf("shared_expenses", "category_budgets", "raw_sms")) {
+            val docs = runCatching {
+                withTimeoutOrNull(6_000L) {
+                    hhRef.collection(subcol)
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                        .documents
+                }.orEmpty()
+            }.getOrDefault(emptyList())
+
+            docs.forEach { doc ->
+                @Suppress("UNCHECKED_CAST")
+                val docMembers = (doc.get("memberUids") as? List<String>).orEmpty().toSet()
+                if (docMembers != desiredSet) {
+                    pendingUpdates.add(doc.reference)
+                }
+            }
+        }
+
+        var updated = 0
+        for (chunk in pendingUpdates.chunked(300)) {
+            val batch = db.batch()
+            chunk.forEach { ref ->
+                batch.update(
+                    ref,
+                    mapOf(
+                        "memberUids" to desiredMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            runCatching {
+                withTimeoutOrNull(8_000L) { batch.commit().await() }
+                updated += chunk.size
+            }
+        }
+        updated
+    }
+
+    private fun buildRawSmsDocId(
+        signature: String,
+        sender: String,
+        body: String,
+        receivedAtMillis: Long
+    ): String {
+        val cleanSig = signature.trim()
+            .removePrefix("sms_")
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+            .take(120)
+        if (cleanSig.isNotBlank()) {
+            return "sms_$cleanSig"
+        }
+        val rawKey = "${sender.trim()}|$receivedAtMillis|${body.trim()}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rawKey.toByteArray(Charsets.UTF_8))
+            .take(16)
+            .joinToString("") { "%02x".format(it) }
+        return "sms_$digest"
+    }
+
+    private fun buildRawSmsPayload(
+        uid: String,
+        userName: String,
+        householdId: String,
+        smsSignature: String,
+        sender: String,
+        body: String,
+        receivedAtMillis: Long,
+        linkedTransactionId: String,
+        smsCategory: String,
+        bankName: String,
+        isShared: Boolean,
+        memberUids: List<String>,
+        existingCreatedAt: com.google.firebase.Timestamp? = null
+    ): Map<String, Any> {
+        val validCategory = if (smsCategory in setOf("TRANSACTION", "BALANCE", "OTHER")) {
+            smsCategory
+        } else {
+            "OTHER"
+        }
+        val cleanMembers = memberUids.filter { it.isNotBlank() }.distinct().take(20).ifEmpty { listOf(uid) }
+        return mapOf(
+            "userId" to uid,
+            "userName" to userName.trim().ifBlank { "Me" }.take(100),
+            "householdId" to if (isShared) householdId.take(128) else "",
+            "smsSignature" to smsSignature.trim().ifBlank { "sms_$receivedAtMillis" }.take(200),
+            "sender" to sender.trim().ifBlank { "SMS" }.take(100),
+            "body" to body.trim().take(2000),
+            "receivedAtMillis" to receivedAtMillis.coerceAtLeast(1L),
+            "linkedTransactionId" to linkedTransactionId.trim().take(128),
+            "smsCategory" to validCategory,
+            "bankName" to bankName.trim().take(100),
+            "visibility" to if (isShared) "SHARED" else "PERSONAL",
+            "memberUids" to cleanMembers,
+            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
     }
 
     private fun generateJoinCode(): String {

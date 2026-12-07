@@ -36,6 +36,10 @@
         "visibility": { "type": "string", "enum": ["PERSONAL", "SHARED"], "description": "Privacy scope." },
         "smsSignature": { "type": "string", "description": "Deduplication signature for SMS imports." },
         "linkedSmsSignatures": { "type": "array", "description": "Linked duplicate SMS signatures (max 20)." },
+        "rawSmsSender": { "type": "string", "description": "Original raw SMS sender address/header (e.g. AD-HDFCBK-S)." },
+        "rawSmsBody": { "type": "string", "description": "Full original raw SMS message text synced to cloud for family members and web dashboards." },
+        "rawSmsReceivedAtMillis": { "type": "integer", "description": "Epoch milliseconds when the original raw SMS was received." },
+        "linkedRawSmsMessages": { "type": "array", "description": "Formatted raw SMS messages from linked duplicate alerts (max 20)." },
         "referenceNumber": { "type": "string", "description": "Bank/UPI reference number." },
         "isExcludedFromExpense": { "type": "boolean", "description": "Whether this transaction is excluded from expense totals, budgets, and trend calculations." },
         "refundedAmount": { "type": "number", "description": "Total amount refunded or offset by linked cashback/refund credits (0..amount)." },
@@ -86,6 +90,10 @@
         "spendLimitEndMillis": { "type": "integer", "description": "Custom spend limit window end epoch millis." },
         "isHidden": { "type": "boolean", "description": "Whether account is hidden from main account lists." },
         "isSharedVisible": { "type": "boolean", "description": "Whether balance is summarized in household view." },
+        "lastBalanceSmsSender": { "type": "string", "description": "Sender header of the most recent balance SMS linked to this account." },
+        "lastBalanceSmsBody": { "type": "string", "description": "Full raw SMS body of the most recent balance SMS linked to this account." },
+        "lastBalanceSmsReceivedAtMillis": { "type": "integer", "description": "Epoch milliseconds when the most recent balance SMS was received." },
+        "recentBalanceSmsEntries": { "type": "array", "description": "At most the latest 3 linked balance raw SMS entries (newest first); older ones are unlinked and deleted." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
       },
@@ -123,6 +131,28 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
       },
       "required": ["joinCode", "householdId", "householdName", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "RawSmsMessage": {
+      "title": "RawSmsMessage",
+      "description": "Cloud-synced raw financial SMS message accessible to household members and external web dashboards.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the member whose device received the SMS." },
+        "userName": { "type": "string", "description": "Display name of the member." },
+        "householdId": { "type": "string", "description": "Household ID if shared with family." },
+        "smsSignature": { "type": "string", "description": "Deduplication signature matching ExpenseTransaction.smsSignature." },
+        "sender": { "type": "string", "description": "Raw SMS sender header (e.g. AD-HDFCBK-S)." },
+        "body": { "type": "string", "description": "Full raw SMS body text." },
+        "receivedAtMillis": { "type": "integer", "description": "Epoch milliseconds when SMS was received." },
+        "linkedTransactionId": { "type": "string", "description": "Linked ExpenseTransaction document ID, if any." },
+        "smsCategory": { "type": "string", "enum": ["TRANSACTION", "BALANCE", "OTHER"], "description": "Classification of the financial SMS." },
+        "bankName": { "type": "string", "description": "Detected bank or issuer name." },
+        "visibility": { "type": "string", "enum": ["PERSONAL", "SHARED"], "description": "Privacy scope." },
+        "memberUids": { "type": "array", "description": "Denormalized household member UIDs for shared access." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": ["userId", "userName", "smsSignature", "sender", "body", "receivedAtMillis", "smsCategory", "visibility", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -142,6 +172,10 @@
       "schema": "FinancialAccount",
       "description": "User bank accounts, cards, wallets, and cash balances."
     },
+    "/users/{userId}/raw_sms/{smsId}": {
+      "schema": "RawSmsMessage",
+      "description": "Private personal synced raw financial SMS messages isolated to userId."
+    },
     "/households/{householdId}": {
       "schema": "Household",
       "description": "Shared family household configuration and member roster."
@@ -153,6 +187,10 @@
     "/households/{householdId}/category_budgets/{budgetId}": {
       "schema": "CategoryBudget",
       "description": "Shared household category budget limits."
+    },
+    "/households/{householdId}/raw_sms/{smsId}": {
+      "schema": "RawSmsMessage",
+      "description": "Shared household raw financial SMS messages synchronized across all family members and web dashboards."
     },
     "/household_codes/{joinCode}": {
       "schema": "HouseholdCodeIndex",

@@ -334,62 +334,64 @@ private fun computeFilteredMonthlyBarsForDisplay(
         val cleanMerchantKey = com.example.ui.viewmodel.MerchantCategoryUpdatePrompt.normalizeMerchantKey(
             uiState.selectedMerchantFilter
         )
-        uiState.monthlyTrendBars.map { bar ->
-            val monthTxs = uiState.allScopedExpenses.filter { tx ->
-                if (YearMonthPeriod.fromMillis(tx.transactionDateMillis) != bar.period) return@filter false
-                val isInc = tx.type.equals("INCOME", ignoreCase = true) ||
-                    ExpenseCategories.isIncomeCategory(tx.category)
-                val matchesQuery = uiState.searchQuery.isBlank() ||
-                    tx.title.contains(uiState.searchQuery, ignoreCase = true) ||
-                    tx.notes.contains(uiState.searchQuery, ignoreCase = true) ||
-                    tx.category.contains(uiState.searchQuery, ignoreCase = true) ||
-                    tx.accountName.contains(uiState.searchQuery, ignoreCase = true)
-                val matchesType = when {
-                    uiState.selectedTypeFilter == "All" -> true
-                    uiState.selectedTypeFilter.equals("EXCLUDED", ignoreCase = true) -> tx.isExcludedFromExpense
-                    uiState.selectedTypeFilter.equals("INCOME", ignoreCase = true) -> isInc && !tx.isExcludedFromExpense
-                    uiState.selectedTypeFilter.equals("EXPENSE", ignoreCase = true) -> !isInc && !tx.isExcludedFromExpense
-                    else -> tx.type.equals(uiState.selectedTypeFilter, ignoreCase = true)
+        val isExcludedMode = uiState.selectedTypeFilter.equals("EXCLUDED", ignoreCase = true)
+        val expByPeriod = HashMap<YearMonthPeriod, Double>()
+        val incByPeriod = HashMap<YearMonthPeriod, Double>()
+        uiState.allScopedExpenses.forEach { tx ->
+            val isInc = tx.type.equals("INCOME", ignoreCase = true) ||
+                ExpenseCategories.isIncomeCategory(tx.category)
+            val matchesQuery = uiState.searchQuery.isBlank() ||
+                tx.title.contains(uiState.searchQuery, ignoreCase = true) ||
+                tx.notes.contains(uiState.searchQuery, ignoreCase = true) ||
+                tx.category.contains(uiState.searchQuery, ignoreCase = true) ||
+                tx.accountName.contains(uiState.searchQuery, ignoreCase = true)
+            val matchesType = when {
+                uiState.selectedTypeFilter == "All" -> true
+                isExcludedMode -> tx.isExcludedFromExpense
+                uiState.selectedTypeFilter.equals("INCOME", ignoreCase = true) -> isInc && !tx.isExcludedFromExpense
+                uiState.selectedTypeFilter.equals("EXPENSE", ignoreCase = true) -> !isInc && !tx.isExcludedFromExpense
+                else -> tx.type.equals(uiState.selectedTypeFilter, ignoreCase = true)
+            }
+            val matchesCat = uiState.selectedCategoryFilter == "All" ||
+                ExpenseCategories.normalizeCategory(tx.category).equals(
+                    ExpenseCategories.normalizeCategory(uiState.selectedCategoryFilter),
+                    ignoreCase = true
+                )
+            val matchesMode = uiState.selectedPaymentModeFilter == "All" ||
+                tx.paymentMode.equals(uiState.selectedPaymentModeFilter, ignoreCase = true)
+            val matchesAcc = uiState.selectedAccountFilter == "All" ||
+                tx.accountName.equals(uiState.selectedAccountFilter, ignoreCase = true)
+            val matchesTag = uiState.selectedTagFilter == "All" ||
+                tx.tags.any { it.trim().removePrefix("#").equals(cleanTagFilter, ignoreCase = true) } ||
+                tx.paymentMode.equals(cleanTagFilter, ignoreCase = true)
+            val matchesMerchant = uiState.selectedMerchantFilter == "All" ||
+                com.example.ui.viewmodel.MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) == cleanMerchantKey
+            val matchesMem = uiState.selectedMemberFilter == "All" ||
+                tx.userId.equals(uiState.selectedMemberFilter, ignoreCase = true) ||
+                tx.userName.equals(uiState.selectedMemberFilter, ignoreCase = true)
+            if (matchesQuery && matchesType && matchesCat && matchesMode && matchesAcc && matchesTag && matchesMerchant && matchesMem) {
+                val period = YearMonthPeriod.fromMillis(tx.transactionDateMillis)
+                if (isExcludedMode) {
+                    if (tx.isExcludedFromExpense) {
+                        expByPeriod[period] = (expByPeriod[period] ?: 0.0) + tx.amount
+                        if (isInc) {
+                            incByPeriod[period] = (incByPeriod[period] ?: 0.0) + tx.amount
+                        }
+                    }
+                } else if (!tx.isExcludedFromExpense) {
+                    if (isInc) {
+                        incByPeriod[period] = (incByPeriod[period] ?: 0.0) + tx.amount
+                    } else {
+                        expByPeriod[period] = (expByPeriod[period] ?: 0.0) + tx.effectiveExpenseAmount()
+                    }
                 }
-                val matchesCat = uiState.selectedCategoryFilter == "All" ||
-                    ExpenseCategories.normalizeCategory(tx.category).equals(
-                        ExpenseCategories.normalizeCategory(uiState.selectedCategoryFilter),
-                        ignoreCase = true
-                    )
-                val matchesMode = uiState.selectedPaymentModeFilter == "All" ||
-                    tx.paymentMode.equals(uiState.selectedPaymentModeFilter, ignoreCase = true)
-                val matchesAcc = uiState.selectedAccountFilter == "All" ||
-                    tx.accountName.equals(uiState.selectedAccountFilter, ignoreCase = true)
-                val matchesTag = uiState.selectedTagFilter == "All" ||
-                    tx.tags.any { it.trim().removePrefix("#").equals(cleanTagFilter, ignoreCase = true) } ||
-                    tx.paymentMode.equals(cleanTagFilter, ignoreCase = true)
-                val matchesMerchant = uiState.selectedMerchantFilter == "All" ||
-                    com.example.ui.viewmodel.MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) == cleanMerchantKey
-                val matchesMem = uiState.selectedMemberFilter == "All" ||
-                    tx.userId.equals(uiState.selectedMemberFilter, ignoreCase = true) ||
-                    tx.userName.equals(uiState.selectedMemberFilter, ignoreCase = true)
-                matchesQuery && matchesType && matchesCat && matchesMode && matchesAcc && matchesTag && matchesMerchant && matchesMem
             }
-            val expSum = if (uiState.selectedTypeFilter.equals("EXCLUDED", ignoreCase = true)) {
-                monthTxs.filter { it.isExcludedFromExpense }.sumOf { it.amount }
-            } else {
-                monthTxs.filter {
-                    !(it.type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(it.category)) &&
-                        !it.isExcludedFromExpense
-                }.sumOf { it.effectiveExpenseAmount() }
-            }
-            val incSum = if (uiState.selectedTypeFilter.equals("EXCLUDED", ignoreCase = true)) {
-                monthTxs.filter {
-                    (it.type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(it.category)) &&
-                        it.isExcludedFromExpense
-                }.sumOf { it.amount }
-            } else {
-                monthTxs.filter {
-                    (it.type.equals("INCOME", ignoreCase = true) || ExpenseCategories.isIncomeCategory(it.category)) &&
-                        !it.isExcludedFromExpense
-                }.sumOf { it.amount }
-            }
-            bar.copy(expenseTotal = expSum, incomeTotal = incSum)
+        }
+        uiState.monthlyTrendBars.map { bar ->
+            bar.copy(
+                expenseTotal = expByPeriod[bar.period] ?: 0.0,
+                incomeTotal = incByPeriod[bar.period] ?: 0.0
+            )
         }
     } else {
         uiState.monthlyTrendBars

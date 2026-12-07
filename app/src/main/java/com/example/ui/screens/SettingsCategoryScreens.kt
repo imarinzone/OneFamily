@@ -3025,37 +3025,13 @@ internal fun CurrencyAndExportSettingsPage(
 internal fun AdvancedSettingsPage(
     expertFeatureFlags: ExpertFeatureFlagsSettings,
     crashlyticsSettings: CrashlyticsSettings,
-    accountSummaries: List<AccountSpendSummary> = emptyList(),
-    currency: String = "₹",
+    @Suppress("UNUSED_PARAMETER") accountSummaries: List<AccountSpendSummary> = emptyList(),
+    @Suppress("UNUSED_PARAMETER") currency: String = "₹",
     creditCardSpendRules: List<CreditCardSpendRule> = emptyList(),
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
     val context = LocalContext.current
-    var showAddEditRuleDialog by remember { mutableStateOf(false) }
-    var editingRule by remember { mutableStateOf<CreditCardSpendRule?>(null) }
-
-    val creditCardSummaries = remember(accountSummaries) {
-        accountSummaries.filter { it.section == AccountSectionType.CREDIT_CARD }
-    }
-    val selectableCardAccounts = remember(creditCardSummaries, accountSummaries) {
-        if (creditCardSummaries.isNotEmpty()) {
-            creditCardSummaries.map { it.account }
-        } else {
-            accountSummaries.map { it.account }
-        }
-    }
-    val allEvaluatedRuleProgress = remember(creditCardSpendRules, accountSummaries) {
-        creditCardSpendRules.map { rule ->
-            val matchedSummary = accountSummaries.firstOrNull { summary ->
-                CreditCardRulePeriodUtils.matchesAccount(rule, summary.account)
-            }
-            CreditCardRulePeriodUtils.evaluateSingleRule(
-                rule = rule,
-                accountTransactions = matchedSummary?.allTransactions ?: matchedSummary?.transactions.orEmpty()
-            )
-        }
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsCategoryDetailHeader(title = SettingsCategory.ADVANCED.title, onBackClick = onBackClick)
@@ -3095,16 +3071,16 @@ internal fun AdvancedSettingsPage(
                                     icon = Icons.Outlined.Tune,
                                     tint = MaterialTheme.colorScheme.tertiary,
                                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentDescription = "Advanced Settings"
+                                    contentDescription = "Credit Card Targets & Advanced Mode"
                                 )
                                 Column {
                                     Text(
-                                        text = "Advanced Settings",
+                                        text = "Credit Card Spend Targets",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Credit card targets, custom limits & diagnostics",
+                                        text = "Enable yearly spend targets & custom limits on credit cards in the Accounts page",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -3130,24 +3106,34 @@ internal fun AdvancedSettingsPage(
                             ) {
                                 ReceiptDashedDividerLine()
 
-                                CreditCardAdvancedRulesCard(
-                                    title = "Credit Card Spend Targets & Limits",
-                                    subtitle = "Recurring yearly spend targets (from starting year) & extra year/quarter/month/custom rules",
-                                    rulesProgress = allEvaluatedRuleProgress,
-                                    currencySymbol = currency,
-                                    showCardNameOnItems = true,
-                                    onAddRuleClick = {
-                                        editingRule = null
-                                        showAddEditRuleDialog = true
-                                    },
-                                    onEditRule = { rule ->
-                                        editingRule = rule
-                                        showAddEditRuleDialog = true
-                                    },
-                                    onDeleteRule = { rule ->
-                                        LocalAccountSessionManager.deleteCreditCardSpendRule(context, rule.id)
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cc_targets_enabled_info_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (creditCardSpendRules.isNotEmpty()) {
+                                                "Enabled • ${creditCardSpendRules.size} active rule${if (creditCardSpendRules.size == 1) "" else "s"}"
+                                            } else {
+                                                "Enabled for Credit Card Accounts"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Open the Accounts page and use the Spend Target button on any Credit Card to add or edit recurring yearly targets and custom period limits.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        )
                                     }
-                                )
+                                }
 
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -3217,23 +3203,5 @@ internal fun AdvancedSettingsPage(
                 }
             }
         }
-    }
-
-    if (showAddEditRuleDialog) {
-        AddEditCreditCardRuleDialog(
-            currencySymbol = currency,
-            creditCardAccounts = selectableCardAccounts,
-            lockedAccount = null,
-            editingRule = editingRule,
-            onDismiss = {
-                showAddEditRuleDialog = false
-                editingRule = null
-            },
-            onSave = { savedRule ->
-                LocalAccountSessionManager.upsertCreditCardSpendRule(context, savedRule)
-                showAddEditRuleDialog = false
-                editingRule = null
-            }
-        )
     }
 }

@@ -48,12 +48,33 @@ service cloud.firestore {
              data.visibility is string && data.visibility in ['PERSONAL', 'SHARED'] &&
              (!('smsSignature' in data) || (data.smsSignature is string && data.smsSignature.size() <= 200)) &&
              (!('linkedSmsSignatures' in data) || (data.linkedSmsSignatures is list && data.linkedSmsSignatures.size() <= 20 && (data.linkedSmsSignatures.size() == 0 || (data.linkedSmsSignatures[0] is string && data.linkedSmsSignatures[0].size() <= 200)))) &&
+             (!('rawSmsSender' in data) || (data.rawSmsSender is string && data.rawSmsSender.size() <= 100)) &&
+             (!('rawSmsBody' in data) || (data.rawSmsBody is string && data.rawSmsBody.size() <= 2000)) &&
+             (!('rawSmsReceivedAtMillis' in data) || (data.rawSmsReceivedAtMillis is number && data.rawSmsReceivedAtMillis >= 0)) &&
+             (!('linkedRawSmsMessages' in data) || (data.linkedRawSmsMessages is list && data.linkedRawSmsMessages.size() <= 20 && (data.linkedRawSmsMessages.size() == 0 || (data.linkedRawSmsMessages[0] is string && data.linkedRawSmsMessages[0].size() <= 2200)))) &&
              (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 100)) &&
              (!('isExcludedFromExpense' in data) || data.isExcludedFromExpense is bool) &&
              (!('refundedAmount' in data) || (data.refundedAmount is number && data.refundedAmount >= 0 && data.refundedAmount <= data.amount)) &&
              (!('linkedRefundIds' in data) || (data.linkedRefundIds is list && data.linkedRefundIds.size() <= 20 && (data.linkedRefundIds.size() == 0 || (data.linkedRefundIds[0] is string && data.linkedRefundIds[0].size() <= 128)))) &&
              (!('refundOfTransactionId' in data) || (data.refundOfTransactionId is string && data.refundOfTransactionId.size() <= 128)) &&
              data.transactionDateMillis is number && data.transactionDateMillis > 0 &&
+             (!('memberUids' in data) || (data.memberUids is list && data.memberUids.size() <= 20 && (data.memberUids.size() == 0 || (data.memberUids[0] is string && data.memberUids[0].size() <= 128)))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRawSmsMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+             (!('householdId' in data) || (data.householdId is string && data.householdId.size() <= 128)) &&
+             data.smsSignature is string && data.smsSignature.size() >= 1 && data.smsSignature.size() <= 200 &&
+             data.sender is string && data.sender.size() >= 1 && data.sender.size() <= 100 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 2000 &&
+             data.receivedAtMillis is number && data.receivedAtMillis > 0 &&
+             (!('linkedTransactionId' in data) || (data.linkedTransactionId is string && data.linkedTransactionId.size() <= 128)) &&
+             data.smsCategory is string && data.smsCategory in ['TRANSACTION', 'BALANCE', 'OTHER'] &&
+             (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 100)) &&
+             data.visibility is string && data.visibility in ['PERSONAL', 'SHARED'] &&
              (!('memberUids' in data) || (data.memberUids is list && data.memberUids.size() <= 20 && (data.memberUids.size() == 0 || (data.memberUids[0] is string && data.memberUids[0].size() <= 128)))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -88,6 +109,10 @@ service cloud.firestore {
              (!('spendLimitEndMillis' in data) || (data.spendLimitEndMillis is number && data.spendLimitEndMillis >= 0)) &&
              (!('isHidden' in data) || data.isHidden is bool) &&
              data.isSharedVisible is bool &&
+             (!('lastBalanceSmsSender' in data) || (data.lastBalanceSmsSender is string && data.lastBalanceSmsSender.size() <= 100)) &&
+             (!('lastBalanceSmsBody' in data) || (data.lastBalanceSmsBody is string && data.lastBalanceSmsBody.size() <= 2000)) &&
+             (!('lastBalanceSmsReceivedAtMillis' in data) || (data.lastBalanceSmsReceivedAtMillis is number && data.lastBalanceSmsReceivedAtMillis >= 0)) &&
+             (!('recentBalanceSmsEntries' in data) || (data.recentBalanceSmsEntries is list && data.recentBalanceSmsEntries.size() <= 3 && (data.recentBalanceSmsEntries.size() == 0 || (data.recentBalanceSmsEntries[0] is string && data.recentBalanceSmsEntries[0].size() <= 2300)))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -146,7 +171,7 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll(['userId', 'userName', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'visibility', 'transactionDateMillis', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'rawSmsSender', 'rawSmsBody', 'rawSmsReceivedAtMillis', 'linkedRawSmsMessages', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
                          isValidExpenseTransaction(incoming());
 
         allow update: if isSignedIn() &&
@@ -155,7 +180,7 @@ service cloud.firestore {
                          isValidId(expenseId) &&
                          request.auth.uid == userId &&
                          incoming().userId == existing().userId &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'rawSmsSender', 'rawSmsBody', 'rawSmsReceivedAtMillis', 'linkedRawSmsMessages', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(expenseId) && request.auth.uid == userId;
       }
@@ -194,7 +219,7 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll(['userId', 'name', 'bankName', 'accountType', 'balance', 'isSharedVisible', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'bankName', 'accountType', 'lastFourDigits', 'balance', 'creditLimit', 'linkedBankAccountId', 'linkedBankAccountName', 'monthlySpendLimit', 'billingCycleDay', 'spendLimitPeriod', 'spendLimitStartMillis', 'spendLimitEndMillis', 'alertThresholdPercent', 'isHidden', 'isSharedVisible', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'bankName', 'accountType', 'lastFourDigits', 'balance', 'creditLimit', 'linkedBankAccountId', 'linkedBankAccountName', 'monthlySpendLimit', 'billingCycleDay', 'spendLimitPeriod', 'spendLimitStartMillis', 'spendLimitEndMillis', 'alertThresholdPercent', 'isHidden', 'isSharedVisible', 'lastBalanceSmsSender', 'lastBalanceSmsBody', 'lastBalanceSmsReceivedAtMillis', 'recentBalanceSmsEntries', 'createdAt', 'updatedAt']) &&
                          isValidFinancialAccount(incoming());
 
         allow update: if isSignedIn() &&
@@ -203,9 +228,33 @@ service cloud.firestore {
                          isValidId(accountId) &&
                          request.auth.uid == userId &&
                          incoming().userId == existing().userId &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bankName', 'accountType', 'lastFourDigits', 'balance', 'creditLimit', 'linkedBankAccountId', 'linkedBankAccountName', 'monthlySpendLimit', 'billingCycleDay', 'spendLimitPeriod', 'spendLimitStartMillis', 'spendLimitEndMillis', 'alertThresholdPercent', 'isHidden', 'isSharedVisible', 'createdAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bankName', 'accountType', 'lastFourDigits', 'balance', 'creditLimit', 'linkedBankAccountId', 'linkedBankAccountName', 'monthlySpendLimit', 'billingCycleDay', 'spendLimitPeriod', 'spendLimitStartMillis', 'spendLimitEndMillis', 'alertThresholdPercent', 'isHidden', 'isSharedVisible', 'lastBalanceSmsSender', 'lastBalanceSmsBody', 'lastBalanceSmsReceivedAtMillis', 'recentBalanceSmsEntries', 'createdAt', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(accountId) && request.auth.uid == userId;
+      }
+
+      match /raw_sms/{smsId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(smsId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(smsId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'userName', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'smsCategory', 'visibility', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'linkedTransactionId', 'smsCategory', 'bankName', 'visibility', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidRawSmsMessage(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidRawSmsMessage(incoming()) &&
+                         isValidId(userId) &&
+                         isValidId(smsId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'householdId', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'linkedTransactionId', 'smsCategory', 'bankName', 'visibility', 'memberUids', 'createdAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(smsId) && request.auth.uid == userId;
       }
     }
 
@@ -298,7 +347,7 @@ service cloud.firestore {
                          'memberUids' in incoming() &&
                          request.auth.uid in incoming().memberUids &&
                          incoming().keys().hasAll(['userId', 'userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'visibility', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'rawSmsSender', 'rawSmsBody', 'rawSmsReceivedAtMillis', 'linkedRawSmsMessages', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
                          isValidExpenseTransaction(incoming());
 
         allow update: if isSignedIn() &&
@@ -311,7 +360,7 @@ service cloud.firestore {
                           request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids) &&
                          incoming().userId == existing().userId &&
                          incoming().householdId == existing().householdId &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'title', 'amount', 'type', 'category', 'accountName', 'paymentMode', 'tags', 'notes', 'visibility', 'smsSignature', 'linkedSmsSignatures', 'rawSmsSender', 'rawSmsBody', 'rawSmsReceivedAtMillis', 'linkedRawSmsMessages', 'referenceNumber', 'isExcludedFromExpense', 'refundedAmount', 'linkedRefundIds', 'refundOfTransactionId', 'transactionDateMillis', 'memberUids', 'createdAt', 'updatedAt']);
 
         allow delete: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -357,6 +406,47 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidId(householdId) &&
                          isValidId(budgetId) &&
+                         'memberUids' in existing() &&
+                         request.auth.uid in existing().memberUids;
+      }
+
+      match /raw_sms/{smsId} {
+        allow get: if isSignedIn() &&
+                      isValidId(householdId) &&
+                      isValidId(smsId) &&
+                      'memberUids' in existing() &&
+                      request.auth.uid in existing().memberUids;
+
+        allow list: if isSignedIn() &&
+                       'memberUids' in existing() &&
+                       request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(householdId) &&
+                         isValidId(smsId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().householdId == householdId &&
+                         'memberUids' in incoming() &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['userId', 'userName', 'householdId', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'smsCategory', 'visibility', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'userName', 'householdId', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'linkedTransactionId', 'smsCategory', 'bankName', 'visibility', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidRawSmsMessage(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidRawSmsMessage(incoming()) &&
+                         isValidId(householdId) &&
+                         isValidId(smsId) &&
+                         'memberUids' in incoming() &&
+                         request.auth.uid in incoming().memberUids &&
+                         (('memberUids' in existing() && request.auth.uid in existing().memberUids) ||
+                          request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids) &&
+                         incoming().userId == existing().userId &&
+                         incoming().householdId == existing().householdId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'smsSignature', 'sender', 'body', 'receivedAtMillis', 'linkedTransactionId', 'smsCategory', 'bankName', 'visibility', 'memberUids', 'createdAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(householdId) &&
+                         isValidId(smsId) &&
                          'memberUids' in existing() &&
                          request.auth.uid in existing().memberUids;
       }

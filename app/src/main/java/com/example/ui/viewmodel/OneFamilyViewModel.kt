@@ -572,13 +572,20 @@ data class YearMonthPeriod(
         }
     }
 
+    fun clampToMinHistory(): YearMonthPeriod {
+        return if (this < MIN_HISTORY_PERIOD) MIN_HISTORY_PERIOD else this
+    }
+
     companion object {
+        const val MIN_HISTORY_YEAR = 2000
+        val MIN_HISTORY_PERIOD = YearMonthPeriod(MIN_HISTORY_YEAR, Calendar.JANUARY)
+
         fun current(): YearMonthPeriod {
             val cal = Calendar.getInstance()
             return YearMonthPeriod(
                 year = cal.get(Calendar.YEAR),
                 month = cal.get(Calendar.MONTH)
-            )
+            ).clampToMinHistory()
         }
 
         fun fromMillis(millis: Long): YearMonthPeriod {
@@ -850,15 +857,8 @@ class OneFamilyViewModel(
     val merchantCategoryPrompt: StateFlow<MerchantCategoryUpdatePrompt?> = _merchantCategoryPrompt.asStateFlow()
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            repository.ensureUserProfile(
-                displayName = currentUserName,
-                email = currentUserEmail
-            )
-            reconcilePendingRealtimeSmsInternal()
-        }
-    }
+    private val syncedHouseholdMemberSnapshots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val lastRawSmsBackfillCount = AtomicInteger(0)
 
     fun reconcilePendingRealtimeSms() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -897,6 +897,10 @@ class OneFamilyViewModel(
                     isShared = effectiveShared,
                     smsSignature = tx.smsSignature,
                     linkedSmsSignatures = tx.linkedSmsSignatures,
+                    rawSmsSender = tx.rawSmsSender,
+                    rawSmsBody = tx.rawSmsBody,
+                    rawSmsReceivedAtMillis = tx.rawSmsReceivedAtMillis,
+                    linkedRawSmsMessages = tx.linkedRawSmsMessages,
                     referenceNumber = tx.referenceNumber,
                     isExcludedFromExpense = tx.isExcludedFromExpense,
                     transactionDateMillis = tx.transactionDateMillis,
@@ -1518,35 +1522,42 @@ class OneFamilyViewModel(
                 .thenBy { it.category }
         )
 
-        // Build 12-Month Scrollable Trend Window anchored at the latest period so scrolling never shifts months
+        // Build complete monthly history from Jan 2000 (first entry, never before 2000) through latest period
         val latestTxPeriod = allScopedTransactions.maxByOrNull { it.transactionDateMillis }
             ?.let { YearMonthPeriod.fromMillis(it.transactionDateMillis) }
         val periodComparator = compareBy<YearMonthPeriod> { it.year }.thenBy { it.month }
-        val graphEndPeriod = listOfNotNull(nowPeriod, latestTxPeriod, selectedPeriod)
-            .maxWithOrNull(periodComparator) ?: nowPeriod
+        val graphStartPeriod = YearMonthPeriod.MIN_HISTORY_PERIOD
+        val graphEndPeriod = (listOfNotNull(nowPeriod, latestTxPeriod, selectedPeriod)
+            .maxWithOrNull(periodComparator) ?: nowPeriod)
+            .clampToMinHistory()
 
         val monthWindowList = mutableListOf<YearMonthPeriod>()
-        var cursor = graphEndPeriod
-        repeat(12) {
-            monthWindowList.add(0, cursor)
-            cursor = cursor.previousMonth()
+        var cursor = graphStartPeriod
+        while (periodComparator.compare(cursor, graphEndPeriod) <= 0) {
+            monthWindowList.add(cursor)
+            cursor = cursor.nextMonth()
         }
-        while (selectedPeriod != null && periodComparator.compare(selectedPeriod, monthWindowList.first()) < 0 && monthWindowList.size < 36) {
-            monthWindowList.add(0, cursor)
-            cursor = cursor.previousMonth()
+
+        // Single O(N) pass to bucket all scoped transactions by month (fast even across 25+ years)
+        val monthlyExpenseTotals = HashMap<YearMonthPeriod, Double>(64)
+        val monthlyIncomeTotals = HashMap<YearMonthPeriod, Double>(64)
+        for (tx in allScopedTransactions) {
+            if (tx.isExcludedFromExpense) continue
+            val ym = YearMonthPeriod.fromMillis(tx.transactionDateMillis)
+            if (ym < graphStartPeriod) continue
+            if (isIncomeTransaction(tx)) {
+                monthlyIncomeTotals[ym] = (monthlyIncomeTotals[ym] ?: 0.0) + tx.amount
+            } else {
+                monthlyExpenseTotals[ym] = (monthlyExpenseTotals[ym] ?: 0.0) + tx.effectiveExpenseAmount()
+            }
         }
 
         val monthlyTrendBars = monthWindowList.map { ym ->
-            val monthTxs = allScopedTransactions.filter {
-                YearMonthPeriod.fromMillis(it.transactionDateMillis) == ym
-            }
-            val expSum = monthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
-            val incSum = monthTxs.filter { isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
             MonthlySpendBar(
                 period = ym,
                 label = ym.formatShortMonth(),
-                expenseTotal = expSum,
-                incomeTotal = incSum,
+                expenseTotal = monthlyExpenseTotals[ym] ?: 0.0,
+                incomeTotal = monthlyIncomeTotals[ym] ?: 0.0,
                 isSelected = dateRangePreset == DateRangePreset.MONTH && selectedPeriod == ym
             )
         }
@@ -1624,25 +1635,36 @@ class OneFamilyViewModel(
         val filteredMonthlyTrendBars = if (!hasNonDateFilter) {
             monthlyTrendBars
         } else {
+            val filteredExpTotals = HashMap<YearMonthPeriod, Double>(64)
+            val filteredIncTotals = HashMap<YearMonthPeriod, Double>(64)
+            val isExcludedFilter = filter.type.equals("EXCLUDED", ignoreCase = true)
+            for (tx in allScopedTransactions) {
+                if (!matchesNonDateFilters(tx)) continue
+                val ym = YearMonthPeriod.fromMillis(tx.transactionDateMillis)
+                if (ym < graphStartPeriod) continue
+                val isInc = isIncomeTransaction(tx)
+                if (isExcludedFilter) {
+                    if (tx.isExcludedFromExpense) {
+                        if (isInc) {
+                            filteredIncTotals[ym] = (filteredIncTotals[ym] ?: 0.0) + tx.amount
+                        } else {
+                            filteredExpTotals[ym] = (filteredExpTotals[ym] ?: 0.0) + tx.amount
+                        }
+                    }
+                } else if (!tx.isExcludedFromExpense) {
+                    if (isInc) {
+                        filteredIncTotals[ym] = (filteredIncTotals[ym] ?: 0.0) + tx.amount
+                    } else {
+                        filteredExpTotals[ym] = (filteredExpTotals[ym] ?: 0.0) + tx.effectiveExpenseAmount()
+                    }
+                }
+            }
             monthWindowList.map { ym ->
-                val matchingMonthTxs = allScopedTransactions.filter {
-                    YearMonthPeriod.fromMillis(it.transactionDateMillis) == ym && matchesNonDateFilters(it)
-                }
-                val expSum = if (filter.type.equals("EXCLUDED", ignoreCase = true)) {
-                    matchingMonthTxs.filter { it.isExcludedFromExpense }.sumOf { it.amount }
-                } else {
-                    matchingMonthTxs.filter { !isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() }
-                }
-                val incSum = if (filter.type.equals("EXCLUDED", ignoreCase = true)) {
-                    matchingMonthTxs.filter { isIncomeTransaction(it) && it.isExcludedFromExpense }.sumOf { it.amount }
-                } else {
-                    matchingMonthTxs.filter { isIncomeTransaction(it) && !it.isExcludedFromExpense }.sumOf { it.amount }
-                }
                 MonthlySpendBar(
                     period = ym,
                     label = ym.formatShortMonth(),
-                    expenseTotal = expSum,
-                    incomeTotal = incSum,
+                    expenseTotal = filteredExpTotals[ym] ?: 0.0,
+                    incomeTotal = filteredIncTotals[ym] ?: 0.0,
                     isSelected = dateRangePreset == DateRangePreset.MONTH && selectedPeriod == ym
                 )
             }
@@ -1800,6 +1822,26 @@ class OneFamilyViewModel(
             initialValue = OneFamilyDashboardUiState()
         )
 
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile(
+                displayName = currentUserName,
+                email = currentUserEmail
+            )
+            reconcilePendingRealtimeSmsInternal()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            householdFlow.collect { hh ->
+                if (hh != null && hh.id.isNotBlank() && hh.memberUids.size > 1 && currentUserId in hh.memberUids) {
+                    val key = "${hh.id}|${hh.memberUids.sorted().joinToString(",")}"
+                    if (syncedHouseholdMemberSnapshots.add(key)) {
+                        runCatching { repository.syncHouseholdMemberUidsOnSharedData(hh) }
+                    }
+                }
+            }
+        }
+    }
+
     // --- PERIOD, DATE RANGE & FILTER CONTROLS ---
 
     fun selectScope(scope: BudgetScope) {
@@ -1810,7 +1852,7 @@ class OneFamilyViewModel(
     }
 
     fun selectPeriod(period: YearMonthPeriod?) {
-        _selectedPeriod.value = period
+        _selectedPeriod.value = period?.clampToMinHistory()
         _dateRangePreset.value = if (period == null) DateRangePreset.ALL_TIME else DateRangePreset.MONTH
     }
 
@@ -1898,7 +1940,8 @@ class OneFamilyViewModel(
 
     fun stepMonth(delta: Int) {
         val current = _selectedPeriod.value ?: YearMonthPeriod.current()
-        _selectedPeriod.value = if (delta < 0) current.previousMonth() else current.nextMonth()
+        val next = if (delta < 0) current.previousMonth() else current.nextMonth()
+        _selectedPeriod.value = next.clampToMinHistory()
         _dateRangePreset.value = DateRangePreset.MONTH
     }
 
@@ -2287,6 +2330,15 @@ class OneFamilyViewModel(
                 }
             }
 
+            val capturedRawSmsItems = java.util.Collections.synchronizedList(
+                mutableListOf<com.example.data.sms.ScannedRawSmsItem>()
+            )
+            val onRawSmsScannedCallback: suspend (List<com.example.data.sms.ScannedRawSmsItem>) -> Unit = { scannedItems ->
+                if (scannedItems.isNotEmpty()) {
+                    capturedRawSmsItems.addAll(scannedItems)
+                }
+            }
+
             val onStatsCallback: suspend (com.example.data.sms.SmsScanBreakdownStats) -> Unit = { stats ->
                 synchronized(syncProgressLock) {
                     val cur = _smsSyncProgress.value
@@ -2324,7 +2376,8 @@ class OneFamilyViewModel(
                     },
                     onBatchParsed = onBatchParsedCallback,
                     onBalanceUpdatesParsed = onBalanceUpdatesCallback,
-                    onStatsUpdated = onStatsCallback
+                    onStatsUpdated = onStatsCallback,
+                    onRawSmsScanned = onRawSmsScannedCallback
                 )
             } else {
                 smsInboxReader.scanDeviceSmsInboxWithProgress(
@@ -2350,7 +2403,8 @@ class OneFamilyViewModel(
                     },
                     onBatchParsed = onBatchParsedCallback,
                     onBalanceUpdatesParsed = onBalanceUpdatesCallback,
-                    onStatsUpdated = onStatsCallback
+                    onStatsUpdated = onStatsCallback,
+                    onRawSmsScanned = onRawSmsScannedCallback
                 )
             }
 
@@ -2366,7 +2420,36 @@ class OneFamilyViewModel(
                 runCatching {
                     repository.applyAccountBalanceUpdates(
                         updates = balanceUpdatesToApply,
-                        isSharedVisible = household != null
+                        isSharedVisible = household != null,
+                        household = household,
+                        userName = userName
+                    )
+                }
+            }
+
+            // Auto-populate missing raw SMS fields on existing transactions and sync unstored raw SMS
+            // into Firestore (`users/{uid}/raw_sms` and `households/{hid}/raw_sms`) for family & web dashboard.
+            val rawSmsToBackfill = synchronized(capturedRawSmsItems) {
+                capturedRawSmsItems.toList()
+            }
+            lastRawSmsBackfillCount.set(0)
+            if (rawSmsToBackfill.isNotEmpty() || LocalAccountDataStore.getAllCachedSmsRecords().isNotEmpty()) {
+                synchronized(syncProgressLock) {
+                    val cur = _smsSyncProgress.value
+                    _smsSyncProgress.value = cur.copy(
+                        statusMessage = "Syncing raw SMS records to cloud..."
+                    )
+                }
+                val backfillRes = runCatching {
+                    repository.backfillMissingRawSms(
+                        scannedRawSms = rawSmsToBackfill,
+                        userName = userName,
+                        household = household
+                    ).getOrNull()
+                }.getOrNull()
+                if (backfillRes != null) {
+                    lastRawSmsBackfillCount.set(
+                        maxOf(backfillRes.updatedExpensesCount, backfillRes.uploadedRawSmsCount)
                     )
                 }
             }
@@ -2471,9 +2554,11 @@ class OneFamilyViewModel(
 
                 val stateSignatures = (state.personalExpenses + state.sharedExpenses)
                     .flatMap { tx ->
-                        val rawBody = SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
-                        val contentKeys = if (rawBody.isNotBlank() && tx.smsSignature.isNotBlank()) {
-                            SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, tx.transactionDateMillis)
+                        val rawBody = tx.rawSmsBody.trim()
+                            .ifBlank { SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes) }
+                        val contentKeys = if (rawBody.isNotBlank() && (tx.smsSignature.isNotBlank() || tx.id.startsWith("sms_"))) {
+                            val ts = tx.rawSmsReceivedAtMillis.takeIf { it > 0L } ?: tx.transactionDateMillis
+                            SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, ts)
                         } else {
                             emptyList()
                         }
@@ -2593,6 +2678,8 @@ class OneFamilyViewModel(
                 val finalTotal = finalProgress.totalSmsCount
                 val alreadyCount = finalProgress.alreadySyncedSkippedCount
                 val unrecCount = finalProgress.unrecognizedSmsCount
+                val backfilledCount = lastRawSmsBackfillCount.get()
+                val backfillSuffix = if (backfilledCount > 0) " • $backfilledCount raw SMS synced to cloud" else ""
                 synchronized(syncProgressLock) {
                     _smsSyncProgress.value = _smsSyncProgress.value.copy(
                         isSyncing = false,
@@ -2601,7 +2688,9 @@ class OneFamilyViewModel(
                         savedTransactionsCount = totalImported,
                         lastSyncedPeriodLabel = effectivePeriod.label,
                         statusMessage = if (totalImported > 0) {
-                            "Synced $totalImported new from $finalTotal SMS (${effectivePeriod.label}) • $alreadyCount already in app • $unrecCount non-txn"
+                            "Synced $totalImported new from $finalTotal SMS (${effectivePeriod.label}) • $alreadyCount already in app • $unrecCount non-txn$backfillSuffix"
+                        } else if (backfilledCount > 0) {
+                            "Checked $finalTotal SMS (${effectivePeriod.label}): $alreadyCount already in app • Backfilled $backfilledCount raw SMS to cloud."
                         } else {
                             "Checked $finalTotal SMS (${effectivePeriod.label}): $alreadyCount already in app, $unrecCount non-txn. Up to date."
                         }
@@ -2678,9 +2767,11 @@ class OneFamilyViewModel(
     private fun buildCurrentExistingSignaturesSet(allTransactions: List<ExpenseTransaction>): Set<String> {
         val stateSigs = allTransactions
             .flatMap { tx ->
-                val rawBody = SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
-                val contentKeys = if (rawBody.isNotBlank() && tx.smsSignature.isNotBlank()) {
-                    SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, tx.transactionDateMillis)
+                val rawBody = tx.rawSmsBody.trim()
+                    .ifBlank { SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes) }
+                val contentKeys = if (rawBody.isNotBlank() && (tx.smsSignature.isNotBlank() || tx.id.startsWith("sms_"))) {
+                    val ts = tx.rawSmsReceivedAtMillis.takeIf { it > 0L } ?: tx.transactionDateMillis
+                    SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, ts)
                 } else {
                     emptyList()
                 }
@@ -2809,6 +2900,10 @@ class OneFamilyViewModel(
                 notes = "",
                 isShared = shareFlag,
                 smsSignature = candidate.id,
+                rawSmsSender = parsed.sender,
+                rawSmsBody = parsed.smsBody,
+                rawSmsReceivedAtMillis = parsed.timestamp,
+                rawSmsBankName = parsed.bankName,
                 referenceNumber = parsed.reference.orEmpty(),
                 isExcludedFromExpense = candidate.suggestedExcluded,
                 transactionDateMillis = parsed.timestamp
@@ -2830,7 +2925,13 @@ class OneFamilyViewModel(
                     isSharedVisible = shareFlag,
                     asOfTimestampMillis = parsed.timestamp,
                     updateBalance = parsed.balance != null,
-                    updateCreditLimit = parsed.creditLimit != null
+                    updateCreditLimit = parsed.creditLimit != null,
+                    balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                    balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                    balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                    balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                    isBalanceOnlySmsAlert = false,
+                    householdIdForPrune = if (shareFlag) state.household?.id?.takeIf { it.isNotBlank() } else null
                 )
             }
 

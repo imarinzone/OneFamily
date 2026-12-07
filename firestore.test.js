@@ -584,7 +584,345 @@ test("Refund spend linking: refundedAmount, linkedRefundIds, and refundOfTransac
   );
 });
 
+test("Raw SMS on expenses: create and backfill update allowed for owner/household, oversized or invalid types rejected", async () => {
+  const householdId = "house_raw_sms";
+  const now = new Date(Date.now() - 1000);
 
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("households").doc(householdId).set({
+      name: "Raw SMS Family",
+      ownerUid: ALICE_UID,
+      joinCode: "RAWS01",
+      memberUids: [ALICE_UID, BOB_UID],
+      monthlyBudgetLimit: 50000,
+      currencySymbol: "₹",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
 
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
 
+  const sharedExpRef = aliceDb
+    .collection("households")
+    .doc(householdId)
+    .collection("shared_expenses")
+    .doc("sms_rentomojo_01");
+
+  // Create expense without rawSmsBody (simulating pre-existing synced transaction), then backfill on resync
+  await assertSucceeds(
+    sharedExpRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      householdId,
+      title: "Rentomojo",
+      amount: 4579,
+      type: "EXPENSE",
+      category: "Rent & Bills",
+      accountName: "HDFC Bank CC 2112",
+      paymentMode: "CARD",
+      visibility: "SHARED",
+      smsSignature: "rentomojo_01",
+      linkedSmsSignatures: [],
+      transactionDateMillis: 1730000000000,
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Backfill raw SMS fields on resync
+  await assertSucceeds(
+    sharedExpRef.update({
+      rawSmsSender: "AD-HDFCBK-S",
+      rawSmsBody: "AutoPay (E-mandate) Success! For Rentomojo Txn Amt:INR4579.00 Via:HDFC Bank CC 2112",
+      rawSmsReceivedAtMillis: 1730000000000,
+      linkedRawSmsMessages: ["[AD-HDFCBK-S] Secondary card alert INR4579.00"],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Family member Bob can read the synced raw SMS on the shared transaction
+  await assertSucceeds(
+    bobDb
+      .collection("households")
+      .doc(householdId)
+      .collection("shared_expenses")
+      .doc("sms_rentomojo_01")
+      .get()
+  );
+
+  // Non-member Charlie cannot read it
+  await assertFails(
+    charlieDb
+      .collection("households")
+      .doc(householdId)
+      .collection("shared_expenses")
+      .doc("sms_rentomojo_01")
+      .get()
+  );
+
+  // Oversized rawSmsBody (> 2000 chars) must be rejected
+  await assertFails(
+    sharedExpRef.update({
+      rawSmsBody: "x".repeat(2001),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Negative rawSmsReceivedAtMillis must be rejected
+  await assertFails(
+    sharedExpRef.update({
+      rawSmsReceivedAtMillis: -1,
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+});
+
+test("Dedicated raw_sms collections: personal isolation, household sharing for members/web dashboard, and strict schema validation", async () => {
+  const householdId = "house_raw_col";
+  const now = new Date(Date.now() - 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("households").doc(householdId).set({
+      name: "Dashboard Family",
+      ownerUid: ALICE_UID,
+      joinCode: "DASH01",
+      memberUids: [ALICE_UID, BOB_UID],
+      monthlyBudgetLimit: 80000,
+      currencySymbol: "₹",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  // Personal raw_sms: Alice creates & reads; Bob & unauthenticated denied
+  const personalRawRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("raw_sms")
+    .doc("sms_personal_01");
+
+  await assertSucceeds(
+    personalRawRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      householdId: "",
+      smsSignature: "personal_01",
+      sender: "VM-HDFCBK",
+      body: "Spent Rs.450 on HDFC Bank Card xx1234 at Swiggy",
+      receivedAtMillis: 1730000000000,
+      linkedTransactionId: "sms_personal_01",
+      smsCategory: "TRANSACTION",
+      bankName: "HDFC Bank",
+      visibility: "PERSONAL",
+      memberUids: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("raw_sms").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("raw_sms").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("raw_sms").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("raw_sms").doc("sms_personal_01").get());
+
+  // Shared household raw_sms: Alice creates; Bob can query & get; Charlie & unauth denied
+  const sharedRawRef = aliceDb
+    .collection("households")
+    .doc(householdId)
+    .collection("raw_sms")
+    .doc("sms_shared_01");
+
+  await assertSucceeds(
+    sharedRawRef.set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      householdId,
+      smsSignature: "shared_01",
+      sender: "AD-HDFCBK-S",
+      body: "AutoPay (E-mandate) Success! For Rentomojo Txn Amt:INR4579.00",
+      receivedAtMillis: 1730000000000,
+      linkedTransactionId: "sms_shared_01",
+      smsCategory: "TRANSACTION",
+      bankName: "HDFC Bank",
+      visibility: "SHARED",
+      memberUids: [ALICE_UID, BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .where("memberUids", "array-contains", BOB_UID)
+      .get()
+  );
+
+  await assertSucceeds(
+    bobDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .doc("sms_shared_01")
+      .get()
+  );
+
+  // Outsider Charlie & unauthenticated cannot list or get shared raw_sms
+  await assertFails(
+    charlieDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .where("memberUids", "array-contains", ALICE_UID)
+      .get()
+  );
+  await assertFails(
+    charlieDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .doc("sms_shared_01")
+      .get()
+  );
+  await assertFails(
+    unauthDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .doc("sms_shared_01")
+      .get()
+  );
+
+  // Reject invalid smsCategory, ghost fields, and userId spoofing
+  await assertFails(
+    aliceDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .doc("sms_bad_cat")
+      .set({
+        userId: ALICE_UID,
+        userName: "Alice",
+        householdId,
+        smsSignature: "bad_cat",
+        sender: "VM-SPAM",
+        body: "Promo offer",
+        receivedAtMillis: 1730000000000,
+        smsCategory: "PROMO",
+        visibility: "SHARED",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertFails(
+    sharedRawRef.update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("households")
+      .doc(householdId)
+      .collection("raw_sms")
+      .doc("sms_spoof")
+      .set({
+        userId: BOB_UID,
+        userName: "Bob",
+        householdId,
+        smsSignature: "spoof",
+        sender: "VM-HDFCBK",
+        body: "Spoofed SMS",
+        receivedAtMillis: 1730000000000,
+        smsCategory: "TRANSACTION",
+        visibility: "SHARED",
+        memberUids: [ALICE_UID, BOB_UID],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Alice can delete her raw_sms docs on account deletion
+  await assertSucceeds(personalRawRef.delete());
+  await assertSucceeds(sharedRawRef.delete());
+});
+
+test("FinancialAccounts balance raw SMS: accepts up to 3 recentBalanceSmsEntries and rejects >3 or oversized body", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const accRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("accounts")
+    .doc("hdfc_bank_4821");
+
+  await assertSucceeds(
+    accRef.set({
+      userId: ALICE_UID,
+      name: "HDFC Bank ••4821",
+      bankName: "HDFC Bank",
+      accountType: "BANK",
+      lastFourDigits: "4821",
+      balance: 92450.5,
+      creditLimit: 0,
+      monthlySpendLimit: 0,
+      alertThresholdPercent: 80,
+      isSharedVisible: true,
+      lastBalanceSmsSender: "VM-HDFCBK",
+      lastBalanceSmsBody: "Avl Bal in A/c xx4821 is INR 92,450.50 as of today.",
+      lastBalanceSmsReceivedAtMillis: 1730000000000,
+      recentBalanceSmsEntries: [
+        "1730000000000\t92450.5\tVM-HDFCBK\tAvl Bal in A/c xx4821 is INR 92,450.50",
+        "1729900000000\t95000.0\tVM-HDFCBK\tAvl Bal in A/c xx4821 is INR 95,000.00",
+        "1729800000000\t98500.0\tVM-HDFCBK\tAvl Bal in A/c xx4821 is INR 98,500.00",
+      ],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject more than 3 recent balance SMS entries
+  await assertFails(
+    accRef.update({
+      recentBalanceSmsEntries: [
+        "1730000000000\t92450.5\tVM-HDFCBK\tEntry 1",
+        "1729900000000\t95000.0\tVM-HDFCBK\tEntry 2",
+        "1729800000000\t98500.0\tVM-HDFCBK\tEntry 3",
+        "1729700000000\t99000.0\tVM-HDFCBK\tEntry 4",
+      ],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Reject oversized lastBalanceSmsBody (> 2000 chars)
+  await assertFails(
+    accRef.update({
+      lastBalanceSmsBody: "x".repeat(2001),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
 

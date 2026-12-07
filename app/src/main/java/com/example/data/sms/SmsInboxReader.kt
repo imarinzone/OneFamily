@@ -52,6 +52,19 @@ data class SmsScanBreakdownStats(
     val unrecognizedOrFiltered: Int = 0
 )
 
+data class ScannedRawSmsItem(
+    val signature: String,
+    val sender: String,
+    val body: String,
+    val receivedAtMillis: Long,
+    val smsCategory: String = "TRANSACTION", // TRANSACTION | BALANCE | OTHER
+    val bankName: String = "",
+    val amount: Double = 0.0,
+    val type: String = "",
+    val referenceNumber: String = "",
+    val accountKey: String = ""
+)
+
 class SmsInboxReader(private val context: Context) {
 
     /**
@@ -80,7 +93,8 @@ class SmsInboxReader(private val context: Context) {
             latestCandidate: SmsCandidate?
         ) -> Unit = { _, _, _, _, _ -> },
         onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {},
-        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {}
+        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {},
+        onRawSmsScanned: suspend (List<ScannedRawSmsItem>) -> Unit = {}
     ): List<SmsCandidate> {
         val totalCount = rawRows.size
         if (totalCount == 0) {
@@ -96,7 +110,9 @@ class SmsInboxReader(private val context: Context) {
         val seenSignatures = existingSignatures.toMutableSet()
         val seenBodyTimestamps = mutableMapOf<String, MutableList<Long>>()
         val allCandidates = mutableListOf<SmsCandidate>()
-        val latestBalanceUpdatesByAccount = mutableMapOf<String, ParsedBalanceUpdate>()
+        val scannedRawSmsBySignature = linkedMapOf<String, ScannedRawSmsItem>()
+        val balanceUpdatesByAccount = mutableMapOf<String, MutableList<ParsedBalanceUpdate>>()
+        val balanceOnlyRawByAccount = mutableMapOf<String, MutableList<ScannedRawSmsItem>>()
         val readCounter = AtomicInteger(0)
         val matchedCounter = AtomicInteger(0)
         val alreadySyncedCounter = AtomicInteger(0)
@@ -154,6 +170,23 @@ class SmsInboxReader(private val context: Context) {
                                                 timestamp = timestamp,
                                                 persistImmediately = false
                                             )
+
+                                            synchronized(signatureLock) {
+                                                scannedRawSmsBySignature.putIfAbsent(
+                                                    signature,
+                                                    ScannedRawSmsItem(
+                                                        signature = signature,
+                                                        sender = sender,
+                                                        body = body,
+                                                        receivedAtMillis = timestamp,
+                                                        smsCategory = "TRANSACTION",
+                                                        bankName = parsed.bankName,
+                                                        amount = parsed.amount.toDouble(),
+                                                        type = if (parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE",
+                                                        referenceNumber = parsed.reference.orEmpty()
+                                                    )
+                                                )
+                                            }
 
                                             val acceptedCandidate: SmsCandidate? = synchronized(signatureLock) {
                                                 val alreadySeenBySigOrKey = signature in seenSignatures ||
@@ -217,10 +250,7 @@ class SmsInboxReader(private val context: Context) {
                                                 )
                                                 val balKey = "${balUpdate.bankName.lowercase()}|${balUpdate.isFromCard}|${balUpdate.accountNumber.orEmpty()}"
                                                 synchronized(signatureLock) {
-                                                    val prev = latestBalanceUpdatesByAccount[balKey]
-                                                    if (prev == null || balUpdate.timestamp >= prev.timestamp) {
-                                                        latestBalanceUpdatesByAccount[balKey] = balUpdate
-                                                    }
+                                                    balanceUpdatesByAccount.getOrPut(balKey) { mutableListOf() }.add(balUpdate)
                                                 }
                                             }
 
@@ -236,12 +266,21 @@ class SmsInboxReader(private val context: Context) {
                                             )
                                             if (balUpdate != null) {
                                                 balanceAlertCounter.incrementAndGet()
+                                                val balSig = buildSmsContentKey(body, timestamp)
                                                 val balKey = "${balUpdate.bankName.lowercase()}|${balUpdate.isFromCard}|${balUpdate.accountNumber.orEmpty()}"
                                                 synchronized(signatureLock) {
-                                                    val prev = latestBalanceUpdatesByAccount[balKey]
-                                                    if (prev == null || balUpdate.timestamp >= prev.timestamp) {
-                                                        latestBalanceUpdatesByAccount[balKey] = balUpdate
-                                                    }
+                                                    balanceOnlyRawByAccount.getOrPut(balKey) { mutableListOf() }.add(
+                                                        ScannedRawSmsItem(
+                                                            signature = balSig,
+                                                            sender = sender,
+                                                            body = body,
+                                                            receivedAtMillis = timestamp,
+                                                            smsCategory = "BALANCE",
+                                                            bankName = balUpdate.bankName,
+                                                            accountKey = balKey
+                                                        )
+                                                    )
+                                                    balanceUpdatesByAccount.getOrPut(balKey) { mutableListOf() }.add(balUpdate)
                                                 }
                                             } else {
                                                 unrecognizedCounter.incrementAndGet()
@@ -310,11 +349,42 @@ class SmsInboxReader(private val context: Context) {
                 unrecognizedOrFiltered = unrecognizedCounter.get()
             )
         )
+        val droppedOlderBalanceSignatures = mutableListOf<String>()
         val collectedBalanceUpdates = synchronized(signatureLock) {
-            latestBalanceUpdatesByAccount.values.sortedBy { it.timestamp }
+            val maxPerAccount = com.example.data.model.FinancialAccount.MAX_RECENT_BALANCE_SMS
+            val keptBalanceUpdates = mutableListOf<ParsedBalanceUpdate>()
+            for ((_, updatesList) in balanceUpdatesByAccount) {
+                val deduped = updatesList
+                    .sortedByDescending { it.timestamp }
+                    .distinctBy { "${it.timestamp / 60_000L}|${it.smsBody.trim().replace(Regex("\\s+"), " ").lowercase()}" }
+                keptBalanceUpdates.addAll(deduped.take(maxPerAccount))
+            }
+            for ((_, rawBalList) in balanceOnlyRawByAccount) {
+                val dedupedRaw = rawBalList
+                    .sortedByDescending { it.receivedAtMillis }
+                    .distinctBy { "${it.receivedAtMillis / 60_000L}|${it.body.trim().replace(Regex("\\s+"), " ").lowercase()}" }
+                dedupedRaw.take(maxPerAccount).forEach { item ->
+                    scannedRawSmsBySignature.putIfAbsent(item.signature, item)
+                }
+                dedupedRaw.drop(maxPerAccount).forEach { older ->
+                    if (older.signature.isNotBlank()) {
+                        droppedOlderBalanceSignatures.add(older.signature)
+                    }
+                }
+            }
+            keptBalanceUpdates.sortedBy { it.timestamp }
+        }
+        if (droppedOlderBalanceSignatures.isNotEmpty()) {
+            LocalAccountDataStore.pruneOlderBalanceSmsFromCache(droppedOlderBalanceSignatures)
         }
         if (collectedBalanceUpdates.isNotEmpty()) {
             onBalanceUpdatesParsed(collectedBalanceUpdates)
+        }
+        val collectedRawSms = synchronized(signatureLock) {
+            scannedRawSmsBySignature.values.sortedBy { it.receivedAtMillis }
+        }
+        if (collectedRawSms.isNotEmpty()) {
+            onRawSmsScanned(collectedRawSms)
         }
         return synchronized(signatureLock) {
             allCandidates.sortedBy { it.parsed.timestamp }
@@ -345,7 +415,8 @@ class SmsInboxReader(private val context: Context) {
             latestCandidate: SmsCandidate?
         ) -> Unit = { _, _, _, _, _ -> },
         onBalanceUpdatesParsed: suspend (List<ParsedBalanceUpdate>) -> Unit = {},
-        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {}
+        onStatsUpdated: suspend (SmsScanBreakdownStats) -> Unit = {},
+        onRawSmsScanned: suspend (List<ScannedRawSmsItem>) -> Unit = {}
     ): List<SmsCandidate> = withContext(Dispatchers.IO) {
         val rawRows = mutableListOf<RawSmsRow>()
         val seenRawKeys = mutableSetOf<String>()
@@ -443,7 +514,8 @@ class SmsInboxReader(private val context: Context) {
             onProgress = onProgress,
             onBatchParsed = onBatchParsed,
             onBalanceUpdatesParsed = onBalanceUpdatesParsed,
-            onStatsUpdated = onStatsUpdated
+            onStatsUpdated = onStatsUpdated,
+            onRawSmsScanned = onRawSmsScanned
         )
     }
 

@@ -1751,7 +1751,9 @@ object LocalAccountDataStore {
             null
         }
         val notesSmsBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(finalNotes)
-        val hasGenuineSms = cachedSms != null || notesSmsBody.isNotBlank()
+        val hasGenuineSms = cachedSms != null ||
+            (tx.rawSmsBody.isNotBlank() && !com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(tx.rawSmsBody)) ||
+            notesSmsBody.isNotBlank()
         return if (hasGenuineSms) {
             tx.copy(notes = finalNotes)
         } else {
@@ -1786,9 +1788,11 @@ object LocalAccountDataStore {
                     )
             }
             .flatMap { tx ->
-                val rawBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
-                val notesKeys = if (rawBody.isNotBlank() && tx.smsSignature.isNotBlank()) {
-                    com.example.data.sms.SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, tx.transactionDateMillis)
+                val rawBody = tx.rawSmsBody.trim()
+                    .ifBlank { com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes) }
+                val notesKeys = if (rawBody.isNotBlank() && (tx.smsSignature.isNotBlank() || tx.id.startsWith("sms_"))) {
+                    val ts = tx.rawSmsReceivedAtMillis.takeIf { it > 0L } ?: tx.transactionDateMillis
+                    com.example.data.sms.SmsInboxReader.buildSmsAdjacentContentKeys(rawBody, ts)
                 } else {
                     emptyList()
                 }
@@ -1827,7 +1831,8 @@ object LocalAccountDataStore {
             } else if (tx.id.startsWith("mock_tx_") || tx.id.startsWith("demo_")) {
                 false
             } else if (tx.smsSignature.isNotBlank() || tx.id.startsWith("sms_")) {
-                val rawBody = com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
+                val rawBody = tx.rawSmsBody.trim()
+                    .ifBlank { com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes) }
                     .ifBlank { getSmsRecordBySignature(tx.smsSignature.ifBlank { tx.id })?.body.orEmpty() }
                 if (rawBody.isNotBlank()) {
                     !com.ritesh.parser.core.bank.BankParser.isMandateOrBillReminderOrNonTransaction(rawSmsBodyForCheck(rawBody))
@@ -1855,7 +1860,8 @@ object LocalAccountDataStore {
             if (sig.isNotBlank()) {
                 if (sig in seenSignatures || cleanDocId in seenSignatures) continue
                 val rawSmsText = com.example.data.sms.SmsInboxReader.normalizeSmsBody(
-                    com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes)
+                    tx.rawSmsBody.trim()
+                        .ifBlank { com.example.data.sms.SmsInboxReader.extractRawSmsBodyFromNotes(tx.notes) }
                 )
                 if (rawSmsText.length >= 15) {
                     val refPart = tx.referenceNumber.trim().uppercase(java.util.Locale.US)
@@ -1908,6 +1914,45 @@ object LocalAccountDataStore {
         }
     }
 
+    fun getAllCachedSmsRecords(): Map<String, SmsRawRecord> = smsRawMapFlow.value
+
+    fun formatRawSmsEntry(sender: String, body: String): String {
+        val cleanBody = body.trim().take(2000)
+        if (cleanBody.isBlank()) return ""
+        val cleanSender = sender.trim().ifBlank { "SMS" }.take(80)
+        return "[$cleanSender] $cleanBody".take(2200)
+    }
+
+    fun parseFormattedRawSmsEntry(
+        entry: String,
+        fallbackSignature: String = "",
+        fallbackTimestamp: Long = 0L
+    ): SmsRawRecord? {
+        val trimmed = entry.trim()
+        if (trimmed.isBlank()) return null
+        val sender: String
+        val body: String
+        if (trimmed.startsWith("[") && trimmed.contains("] ")) {
+            sender = trimmed.substringAfter("[").substringBefore("] ").trim().ifBlank { "SMS" }
+            body = trimmed.substringAfter("] ").trim()
+        } else {
+            sender = "SMS"
+            body = trimmed
+        }
+        if (body.isBlank() ||
+            sender.equals("Cash", ignoreCase = true) ||
+            com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(body)
+        ) {
+            return null
+        }
+        return SmsRawRecord(
+            signature = fallbackSignature,
+            sender = sender,
+            body = body,
+            timestamp = fallbackTimestamp
+        )
+    }
+
     fun getSmsMessageForTransaction(tx: ExpenseTransaction): SmsRawRecord? {
         val explicitSig = tx.smsSignature.trim()
         val docSmsSig = if (tx.id.startsWith("sms_")) tx.id.removePrefix("sms_").trim() else ""
@@ -1922,6 +1967,21 @@ object LocalAccountDataStore {
             !com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(cached.body)
         ) {
             return cached
+        }
+        // Cloud-synced raw SMS fields stored directly on the Firestore ExpenseTransaction
+        // (visible to all family members and external web dashboards).
+        val cloudBody = tx.rawSmsBody.trim()
+        val cloudSender = tx.rawSmsSender.trim().ifBlank { "SMS" }
+        if (cloudBody.isNotBlank() &&
+            !cloudSender.equals("Cash", ignoreCase = true) &&
+            !com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(cloudBody)
+        ) {
+            return SmsRawRecord(
+                signature = lookupSig,
+                sender = cloudSender,
+                body = cloudBody,
+                timestamp = tx.rawSmsReceivedAtMillis.takeIf { it > 0L } ?: tx.transactionDateMillis
+            )
         }
         // Fallback ONLY if an actual `[SENDER] <rawSmsBody>` message was stored in notes
         val notes = tx.notes
@@ -1958,7 +2018,83 @@ object LocalAccountDataStore {
                 result.add(record)
             }
         }
+        tx.linkedRawSmsMessages.forEachIndexed { idx, entry ->
+            val parsed = parseFormattedRawSmsEntry(
+                entry = entry,
+                fallbackSignature = tx.linkedSmsSignatures.getOrNull(idx).orEmpty(),
+                fallbackTimestamp = tx.transactionDateMillis
+            )
+            if (parsed != null && result.none {
+                    (parsed.signature.isNotBlank() && it.signature == parsed.signature) ||
+                        it.body.trim() == parsed.body.trim()
+                }
+            ) {
+                result.add(parsed)
+            }
+        }
         return result
+    }
+
+    fun backfillMissingRawSms(
+        uid: String,
+        scannedRawSms: List<com.example.data.sms.ScannedRawSmsItem>
+    ): Int = synchronized(storeLock) {
+        if (uid.isBlank() || scannedRawSms.isEmpty()) return 0
+        val bySig = linkedMapOf<String, com.example.data.sms.ScannedRawSmsItem>()
+        val byAmtType = mutableMapOf<String, MutableList<com.example.data.sms.ScannedRawSmsItem>>()
+        scannedRawSms.forEach { item ->
+            val cleanSig = item.signature.trim().removePrefix("sms_")
+            if (cleanSig.isNotBlank()) {
+                bySig.putIfAbsent(cleanSig, item)
+                bySig.putIfAbsent("sms_$cleanSig", item)
+                bySig.putIfAbsent(item.signature.trim(), item)
+            }
+            if (item.amount > 0.0 && item.type.isNotBlank()) {
+                val key = "${item.type.uppercase(java.util.Locale.US)}|${String.format(java.util.Locale.US, "%.2f", item.amount)}"
+                byAmtType.getOrPut(key) { mutableListOf() }.add(item)
+            }
+        }
+        var updatedCount = 0
+        val updatedExpenses = expensesFlow.value.map { tx ->
+            if (tx.userId != uid || tx.rawSmsBody.isNotBlank()) return@map tx
+            val cleanSig = tx.smsSignature.trim().removePrefix("sms_")
+            val cleanId = tx.id.trim().removePrefix("sms_")
+            val matched = bySig[tx.smsSignature.trim()]
+                ?: (if (cleanSig.isNotBlank()) bySig[cleanSig] else null)
+                ?: (if (tx.id.startsWith("sms_") && cleanId.isNotBlank()) bySig[cleanId] else null)
+                ?: run {
+                    val amtKey = "${tx.type.uppercase(java.util.Locale.US)}|${String.format(java.util.Locale.US, "%.2f", tx.amount)}"
+                    val candidates = byAmtType[amtKey].orEmpty()
+                    candidates.firstOrNull {
+                        tx.referenceNumber.isNotBlank() &&
+                            it.referenceNumber.equals(tx.referenceNumber.trim(), ignoreCase = true) &&
+                            kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) <= 86_400_000L
+                    } ?: candidates
+                        .filter { kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) <= 300_000L }
+                        .minByOrNull { kotlin.math.abs(it.receivedAtMillis - tx.transactionDateMillis) }
+                }
+            val cached = if (matched == null) getSmsMessageForTransaction(tx) else null
+            val body = matched?.body?.trim()?.take(2000) ?: cached?.body?.trim()?.take(2000).orEmpty()
+            if (body.isBlank()) return@map tx
+            val sender = matched?.sender?.trim()?.ifBlank { "SMS" }?.take(100)
+                ?: cached?.sender?.trim()?.ifBlank { "SMS" }?.take(100)
+                ?: "SMS"
+            val ts = matched?.receivedAtMillis?.takeIf { it > 0L }
+                ?: cached?.timestamp?.takeIf { it > 0L }
+                ?: tx.transactionDateMillis.coerceAtLeast(1L)
+            updatedCount++
+            tx.copy(
+                rawSmsSender = sender,
+                rawSmsBody = body,
+                rawSmsReceivedAtMillis = ts,
+                updatedAt = Timestamp.now()
+            )
+        }
+        if (updatedCount > 0) {
+            expensesFlow.value = updatedExpenses
+            saveExpenses(updatedExpenses)
+        }
+        updatedCount
     }
 
     fun ensureDefaultDataForUser(context: Context, user: LocalAuthUser) {
@@ -2924,6 +3060,10 @@ object LocalAccountDataStore {
         notes: String,
         isShared: Boolean,
         smsSignature: String = "",
+        rawSmsSender: String = "",
+        rawSmsBody: String = "",
+        rawSmsReceivedAtMillis: Long = 0L,
+        linkedRawSmsMessages: List<String> = emptyList(),
         referenceNumber: String = "",
         isExcludedFromExpense: Boolean = false,
         transactionDateMillis: Long = System.currentTimeMillis(),
@@ -2938,6 +3078,20 @@ object LocalAccountDataStore {
             .filter { it.isNotBlank() }
             .distinct()
             .take(10)
+
+        val cachedRec = if (rawSmsBody.isBlank() && smsSignature.isNotBlank()) {
+            getSmsRecordBySignature(smsSignature)
+        } else {
+            null
+        }
+        val resolvedRawSender = rawSmsSender.trim().ifBlank { cachedRec?.sender.orEmpty() }.take(100)
+        val resolvedRawBody = rawSmsBody.trim().ifBlank { cachedRec?.body.orEmpty() }.take(2000)
+        val resolvedRawTs = when {
+            rawSmsReceivedAtMillis > 0L -> rawSmsReceivedAtMillis
+            cachedRec != null && cachedRec.timestamp > 0L -> cachedRec.timestamp
+            resolvedRawBody.isNotBlank() -> transactionDateMillis.coerceAtLeast(0L)
+            else -> 0L
+        }
 
         val tx = ExpenseTransaction(
             id = docId,
@@ -2954,6 +3108,10 @@ object LocalAccountDataStore {
             notes = notes.trim().take(500),
             visibility = if (effectiveShared) "SHARED" else "PERSONAL",
             smsSignature = smsSignature.take(200),
+            rawSmsSender = resolvedRawSender,
+            rawSmsBody = resolvedRawBody,
+            rawSmsReceivedAtMillis = resolvedRawTs,
+            linkedRawSmsMessages = linkedRawSmsMessages.filter { it.isNotBlank() }.distinct().take(20),
             referenceNumber = referenceNumber.take(100),
             isExcludedFromExpense = isExcludedFromExpense,
             transactionDateMillis = transactionDateMillis,
@@ -3081,6 +3239,9 @@ object LocalAccountDataStore {
                 notes = "",
                 visibility = if (effectiveShared) "SHARED" else "PERSONAL",
                 smsSignature = candidate.id.take(200),
+                rawSmsSender = parsed.sender.trim().take(100),
+                rawSmsBody = parsed.smsBody.trim().take(2000),
+                rawSmsReceivedAtMillis = parsed.timestamp.coerceAtLeast(0L),
                 referenceNumber = parsed.reference.orEmpty().take(100),
                 isExcludedFromExpense = candidate.suggestedExcluded,
                 transactionDateMillis = parsed.timestamp.coerceAtLeast(1L),
@@ -3131,7 +3292,12 @@ object LocalAccountDataStore {
                 isSharedVisible = effectiveShared,
                 asOfTimestampMillis = parsed.timestamp,
                 updateBalance = parsed.balance != null,
-                updateCreditLimit = parsed.creditLimit != null
+                updateCreditLimit = parsed.creditLimit != null,
+                balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                isBalanceOnlySmsAlert = false
             )
         }
 
@@ -3327,8 +3493,18 @@ object LocalAccountDataStore {
             "$cleanedPrimaryNotes\n$linkNoteSuffix"
         }.take(500)
 
+        val combinedLinkedRawSms = buildList {
+            addAll(primaryTx.linkedRawSmsMessages)
+            getSmsMessageForTransaction(duplicateTx)?.let { dupSms ->
+                val formatted = formatRawSmsEntry(dupSms.sender, dupSms.body)
+                if (formatted.isNotBlank()) add(formatted)
+            }
+            addAll(duplicateTx.linkedRawSmsMessages)
+        }.distinct().take(20)
+
         val mergedPrimary = primaryTx.copy(
             linkedSmsSignatures = combinedSignatures,
+            linkedRawSmsMessages = combinedLinkedRawSms,
             tags = combinedTags,
             notes = combinedNotes,
             referenceNumber = primaryTx.referenceNumber.ifBlank { duplicateTx.referenceNumber },
@@ -3377,6 +3553,7 @@ object LocalAccountDataStore {
             .take(500)
         return tx.copy(
             linkedSmsSignatures = emptyList(),
+            linkedRawSmsMessages = emptyList(),
             tags = cleanedTags,
             notes = cleanedNotes,
             updatedAt = Timestamp.now()
@@ -3709,6 +3886,39 @@ object LocalAccountDataStore {
         saveBudgets(updated)
     }
 
+    fun pruneOlderBalanceSmsFromCache(signaturesToRemove: Collection<String>): Int = synchronized(storeLock) {
+        if (signaturesToRemove.isEmpty()) return@synchronized 0
+        val protectedTxSigs = expensesFlow.value.flatMap { tx ->
+            buildList {
+                if (tx.smsSignature.isNotBlank()) {
+                    add(tx.smsSignature)
+                    add(tx.smsSignature.removePrefix("sms_"))
+                }
+                tx.linkedSmsSignatures.forEach { lSig ->
+                    if (lSig.isNotBlank()) {
+                        add(lSig)
+                        add(lSig.removePrefix("sms_"))
+                    }
+                }
+            }
+        }.toSet()
+
+        val removeKeys = signaturesToRemove
+            .flatMap { sig -> listOf(sig.trim(), sig.trim().removePrefix("sms_"), "sms_${sig.trim().removePrefix("sms_")}") }
+            .filter { it.isNotBlank() && it !in protectedTxSigs && it.removePrefix("sms_") !in protectedTxSigs }
+            .toSet()
+        if (removeKeys.isEmpty()) return@synchronized 0
+
+        val current = smsRawMapFlow.value
+        val updated = current.filterKeys { key -> key !in removeKeys && key.removePrefix("sms_") !in removeKeys }
+        val removedCount = current.size - updated.size
+        if (removedCount > 0) {
+            smsRawMapFlow.value = updated
+            saveSmsRawMap(updated)
+        }
+        removedCount
+    }
+
     fun upsertAccount(
         uid: String,
         name: String,
@@ -3730,7 +3940,12 @@ object LocalAccountDataStore {
         isHidden: Boolean? = null,
         explicitId: String? = null,
         updateBalance: Boolean = true,
-        updateCreditLimit: Boolean = true
+        updateCreditLimit: Boolean = true,
+        balanceSmsSender: String? = null,
+        balanceSmsBody: String? = null,
+        balanceSmsReceivedAtMillis: Long? = null,
+        balanceSmsSignature: String? = null,
+        isBalanceOnlySmsAlert: Boolean = false
     ): String = synchronized(storeLock) {
         val validType = FinancialAccount.normalizeAccountType(accountType)
         val docKey = explicitId?.takeIf { it.isNotBlank() } ?: "${uid}_${bankName}_${validType}_${lastFourDigits}"
@@ -3740,6 +3955,7 @@ object LocalAccountDataStore {
             .take(64)
             .ifBlank { UUID.randomUUID().toString().take(16) }
 
+        val hasIncomingBalanceSms = !balanceSmsBody.isNullOrBlank()
         val prevTimestamp = accountTimestampMap[docKey] ?: Long.MIN_VALUE
         val prevBalanceTs = accountBalanceTimestampMap[docKey] ?: Long.MIN_VALUE
         val canApplyBalance = updateBalance && (
@@ -3750,7 +3966,8 @@ object LocalAccountDataStore {
         if (asOfTimestampMillis != Long.MAX_VALUE &&
             prevTimestamp != Long.MAX_VALUE &&
             asOfTimestampMillis < prevTimestamp &&
-            !canApplyBalance
+            !canApplyBalance &&
+            !hasIncomingBalanceSms
         ) {
             return docKey
         }
@@ -3788,6 +4005,66 @@ object LocalAccountDataStore {
         ).name
         val resolvedCycleDay = (billingCycleDay ?: baseSource?.billingCycleDay ?: 1).coerceIn(1, 31)
 
+        // Merge & retain ONLY the latest 3 balance raw SMS entries; unlink & prune older balance-only SMS
+        val incomingBalanceRecords = if (hasIncomingBalanceSms) {
+            val cleanBody = balanceSmsBody!!.trim().take(2000)
+            val cleanSender = balanceSmsSender?.trim().orEmpty().ifBlank { "Bank SMS" }.take(100)
+            val resolvedTs = (balanceSmsReceivedAtMillis ?: asOfTimestampMillis.takeIf { it != Long.MAX_VALUE } ?: System.currentTimeMillis()).coerceAtLeast(0L)
+            val resolvedSig = balanceSmsSignature?.trim().orEmpty().ifBlank {
+                com.example.data.sms.SmsInboxReader.buildSmsContentKey(cleanBody, resolvedTs)
+            }
+            listOf(
+                com.example.data.model.AccountBalanceSmsRecord(
+                    receivedAtMillis = resolvedTs,
+                    signature = resolvedSig,
+                    sender = cleanSender,
+                    body = cleanBody,
+                    isBalanceOnlyAlert = isBalanceOnlySmsAlert
+                )
+            )
+        } else {
+            emptyList()
+        }
+        val baseExistingEntries = baseSource?.recentBalanceSmsEntries.orEmpty().ifEmpty {
+            val legacyBody = baseSource?.lastBalanceSmsBody.orEmpty().trim()
+            if (legacyBody.isNotBlank()) {
+                listOf(
+                    FinancialAccount.formatBalanceSmsEntry(
+                        com.example.data.model.AccountBalanceSmsRecord(
+                            receivedAtMillis = baseSource?.lastBalanceSmsReceivedAtMillis ?: 0L,
+                            signature = "",
+                            sender = baseSource?.lastBalanceSmsSender.orEmpty().ifBlank { "Bank SMS" },
+                            body = legacyBody,
+                            isBalanceOnlyAlert = false
+                        )
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val (keptBalanceRecords, droppedBalanceRecords) = FinancialAccount.mergeAndPruneBalanceSms(
+            existingEntries = baseExistingEntries,
+            incomingRecords = incomingBalanceRecords
+        )
+        val droppedBalanceOnlySigs = droppedBalanceRecords
+            .filter { it.isBalanceOnlyAlert && it.signature.isNotBlank() }
+            .map { it.signature }
+        if (droppedBalanceOnlySigs.isNotEmpty()) {
+            pruneOlderBalanceSmsFromCache(droppedBalanceOnlySigs)
+        }
+        val formattedRecentEntries = keptBalanceRecords
+            .map { FinancialAccount.formatBalanceSmsEntry(it) }
+            .filter { it.isNotBlank() }
+            .take(FinancialAccount.MAX_RECENT_BALANCE_SMS)
+        val latestBalanceRecord = keptBalanceRecords.firstOrNull()
+        val resolvedLastBalSender = latestBalanceRecord?.sender?.take(100)
+            ?: baseSource?.lastBalanceSmsSender.orEmpty()
+        val resolvedLastBalBody = latestBalanceRecord?.body?.take(2000)
+            ?: baseSource?.lastBalanceSmsBody.orEmpty()
+        val resolvedLastBalTs = latestBalanceRecord?.receivedAtMillis?.coerceAtLeast(0L)
+            ?: baseSource?.lastBalanceSmsReceivedAtMillis?.coerceAtLeast(0L) ?: 0L
+
         val acc = FinancialAccount(
             id = docKey,
             userId = uid,
@@ -3807,6 +4084,10 @@ object LocalAccountDataStore {
             alertThresholdPercent = (alertThresholdPercent?.toLong() ?: baseSource?.alertThresholdPercent ?: 80L).coerceIn(1L, 100L),
             isHidden = isHidden ?: baseSource?.isHidden ?: false,
             isSharedVisible = isSharedVisible,
+            lastBalanceSmsSender = resolvedLastBalSender,
+            lastBalanceSmsBody = resolvedLastBalBody,
+            lastBalanceSmsReceivedAtMillis = resolvedLastBalTs,
+            recentBalanceSmsEntries = formattedRecentEntries,
             createdAt = baseSource?.createdAt ?: Timestamp.now(),
             updatedAt = Timestamp.now()
         )
@@ -3870,6 +4151,12 @@ object LocalAccountDataStore {
                 }
             }
 
+            val balSig = com.example.data.sms.SmsInboxReader.buildSmsContentKey(update.smsBody, update.timestamp)
+            val isPureBalanceAlert = com.ritesh.parser.core.bank.BankParserFactory.parseSms(
+                smsBody = update.smsBody,
+                sender = update.sender,
+                timestamp = update.timestamp
+            ) == null
             upsertAccount(
                 uid = uid,
                 name = matchedExisting?.name ?: com.ritesh.parser.core.bank.BankParserFactory.formatBalanceAccountDisplayName(update),
@@ -3882,7 +4169,12 @@ object LocalAccountDataStore {
                 asOfTimestampMillis = update.timestamp,
                 explicitId = matchedExisting?.id,
                 updateBalance = true,
-                updateCreditLimit = update.creditLimit != null
+                updateCreditLimit = update.creditLimit != null,
+                balanceSmsSender = update.sender,
+                balanceSmsBody = update.smsBody,
+                balanceSmsReceivedAtMillis = update.timestamp,
+                balanceSmsSignature = balSig,
+                isBalanceOnlySmsAlert = isPureBalanceAlert
             )
             applied++
         }
@@ -4211,6 +4503,10 @@ object LocalAccountDataStore {
         put("visibility", tx.visibility)
         put("smsSignature", tx.smsSignature)
         put("linkedSmsSignatures", JSONArray(tx.linkedSmsSignatures))
+        put("rawSmsSender", tx.rawSmsSender)
+        put("rawSmsBody", tx.rawSmsBody)
+        put("rawSmsReceivedAtMillis", tx.rawSmsReceivedAtMillis)
+        put("linkedRawSmsMessages", JSONArray(tx.linkedRawSmsMessages))
         put("referenceNumber", tx.referenceNumber)
         put("isExcludedFromExpense", tx.isExcludedFromExpense)
         put("refundedAmount", tx.refundedAmount)
@@ -4228,6 +4524,13 @@ object LocalAccountDataStore {
         val linkedSmsSignatures = mutableListOf<String>()
         o.optJSONArray("linkedSmsSignatures")?.let { a ->
             for (j in 0 until a.length()) linkedSmsSignatures.add(a.optString(j))
+        }
+        val linkedRawSmsMessages = mutableListOf<String>()
+        o.optJSONArray("linkedRawSmsMessages")?.let { a ->
+            for (j in 0 until a.length()) {
+                val entry = a.optString(j, "").trim()
+                if (entry.isNotBlank()) linkedRawSmsMessages.add(entry)
+            }
         }
         val memberUids = mutableListOf<String>()
         o.optJSONArray("memberUids")?.let { a ->
@@ -4257,6 +4560,10 @@ object LocalAccountDataStore {
             visibility = o.optString("visibility", "PERSONAL"),
             smsSignature = o.optString("smsSignature", ""),
             linkedSmsSignatures = linkedSmsSignatures,
+            rawSmsSender = o.optString("rawSmsSender", ""),
+            rawSmsBody = o.optString("rawSmsBody", ""),
+            rawSmsReceivedAtMillis = o.optLong("rawSmsReceivedAtMillis", 0L).coerceAtLeast(0L),
+            linkedRawSmsMessages = linkedRawSmsMessages,
             referenceNumber = o.optString("referenceNumber", ""),
             isExcludedFromExpense = o.optBoolean("isExcludedFromExpense", false),
             refundedAmount = o.optDouble("refundedAmount", 0.0).coerceAtLeast(0.0),
@@ -4386,6 +4693,10 @@ object LocalAccountDataStore {
                     put("alertThresholdPercent", a.alertThresholdPercent)
                     put("isHidden", a.isHidden)
                     put("isSharedVisible", a.isSharedVisible)
+                    put("lastBalanceSmsSender", a.lastBalanceSmsSender)
+                    put("lastBalanceSmsBody", a.lastBalanceSmsBody)
+                    put("lastBalanceSmsReceivedAtMillis", a.lastBalanceSmsReceivedAtMillis)
+                    put("recentBalanceSmsEntries", JSONArray(a.recentBalanceSmsEntries.take(FinancialAccount.MAX_RECENT_BALANCE_SMS)))
                 }
             )
         }
@@ -4399,6 +4710,15 @@ object LocalAccountDataStore {
             val list = mutableListOf<FinancialAccount>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val recentBalArr = o.optJSONArray("recentBalanceSmsEntries")
+                val recentBalList = buildList {
+                    if (recentBalArr != null) {
+                        for (j in 0 until recentBalArr.length()) {
+                            val item = recentBalArr.optString(j, "")
+                            if (item.isNotBlank()) add(item)
+                        }
+                    }
+                }.take(FinancialAccount.MAX_RECENT_BALANCE_SMS)
                 list.add(
                     FinancialAccount(
                         id = o.optString("id", ""),
@@ -4421,6 +4741,10 @@ object LocalAccountDataStore {
                         alertThresholdPercent = o.optLong("alertThresholdPercent", 80L),
                         isHidden = o.optBoolean("isHidden", false),
                         isSharedVisible = o.optBoolean("isSharedVisible", true),
+                        lastBalanceSmsSender = o.optString("lastBalanceSmsSender", ""),
+                        lastBalanceSmsBody = o.optString("lastBalanceSmsBody", ""),
+                        lastBalanceSmsReceivedAtMillis = o.optLong("lastBalanceSmsReceivedAtMillis", 0L),
+                        recentBalanceSmsEntries = recentBalList,
                         createdAt = Timestamp.now(),
                         updatedAt = Timestamp.now()
                     )

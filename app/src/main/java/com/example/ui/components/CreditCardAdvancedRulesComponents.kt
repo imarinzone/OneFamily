@@ -5,6 +5,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -307,7 +308,8 @@ fun CreditCardRuleProgressItem(
 fun CompactCreditCardRulesStrip(
     rulesProgress: List<CreditCardRuleProgress>,
     currencySymbol: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRuleClick: ((CreditCardSpendRule) -> Unit)? = null
 ) {
     if (rulesProgress.isEmpty()) return
     FlowRow(
@@ -317,7 +319,7 @@ fun CompactCreditCardRulesStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        rulesProgress.take(3).forEach { progress ->
+        rulesProgress.forEach { progress ->
             val isTarget = progress.rule.kind == CreditCardRuleKind.SPEND_TARGET
             val tint = when {
                 isTarget && progress.isTargetReached -> BudgetSafeGreen
@@ -332,10 +334,17 @@ fun CompactCreditCardRulesStrip(
             Surface(
                 shape = RoundedCornerShape(50),
                 color = tint.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, tint.copy(alpha = 0.28f))
+                border = BorderStroke(1.dp, tint.copy(alpha = 0.28f)),
+                modifier = if (onRuleClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onRuleClick(progress.rule) }
+                } else {
+                    Modifier
+                }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {

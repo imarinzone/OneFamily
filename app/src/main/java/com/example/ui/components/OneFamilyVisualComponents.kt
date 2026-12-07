@@ -48,6 +48,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
@@ -2390,32 +2393,36 @@ fun MonthlyBarGraph(
     @Suppress("UNUSED_PARAMETER") onStepMonth: ((Int) -> Unit)? = null
 ) {
     val dimens = LocalAppDimens.current
-    val density = LocalDensity.current
     val performHaptic = rememberAppHapticPerformer()
     val hasOverallBudget = overallBudget > 0.0
-    val hasIncome = bars.any { it.incomeTotal > 0.0 }
-    val maxExpense = bars.maxOfOrNull { it.expenseTotal }?.coerceAtLeast(1.0) ?: 1.0
-    val maxIncome = bars.maxOfOrNull { it.incomeTotal } ?: 0.0
-    val maxReference = maxOf(
-        maxExpense,
-        if (hasOverallBudget) overallBudget * 1.15 else 0.0,
-        if (hasIncome) maxIncome * 1.12 else 0.0,
-        1.0
-    )
+    val hasIncome = remember(bars) { bars.any { it.incomeTotal > 0.0 } }
+    val maxReference = remember(bars, overallBudget, hasOverallBudget, hasIncome) {
+        val maxExpense = bars.maxOfOrNull { it.expenseTotal }?.coerceAtLeast(1.0) ?: 1.0
+        val maxIncome = bars.maxOfOrNull { it.incomeTotal } ?: 0.0
+        maxOf(
+            maxExpense,
+            if (hasOverallBudget) overallBudget * 1.15 else 0.0,
+            if (hasIncome) maxIncome * 1.12 else 0.0,
+            1.0
+        )
+    }
 
-    val selectedBar = bars.firstOrNull { it.isSelected } ?: bars.lastOrNull()
+    val selectedIndex = remember(bars) {
+        bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1).coerceAtLeast(0)
+    }
+    val selectedBar = bars.getOrNull(selectedIndex)
     val selectedSpend = selectedBar?.expenseTotal ?: 0.0
     val selectedIncomeDisplay = selectedBar?.incomeTotal?.takeIf { it > 0.0 }
-        ?: bars.lastOrNull { it.incomeTotal > 0.0 }?.incomeTotal
-        ?: 0.0
+        ?: remember(bars) { bars.lastOrNull { it.incomeTotal > 0.0 }?.incomeTotal ?: 0.0 }
     val isSelectedAboveBudget = hasOverallBudget && selectedSpend > overallBudget
     val budgetDiff = kotlin.math.abs(overallBudget - selectedSpend)
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
     val budgetLineColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val scrollState = rememberScrollState()
-    var initialScrollDone by remember(bars.size) { mutableStateOf(false) }
+
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (selectedIndex - 4).coerceAtLeast(0)
+    )
+    var lastScrolledPeriod by remember { mutableStateOf<YearMonthPeriod?>(null) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2511,302 +2518,209 @@ fun MonthlyBarGraph(
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val viewportWidth = maxWidth
-            val minSlotWidth = if (hasIncome) 74.dp else 64.dp
+            val minSlotWidth = if (hasIncome) 76.dp else 66.dp
             val slotWidth = if (bars.size > 6) {
                 (viewportWidth / 5.2f).coerceAtLeast(minSlotWidth)
             } else {
                 (viewportWidth / bars.size.coerceAtLeast(1)).coerceAtLeast(minSlotWidth)
             }
-            val totalContentWidth = (slotWidth * bars.size.coerceAtLeast(1)).coerceAtLeast(viewportWidth)
             val singleBarWidth = if (hasIncome) {
                 (slotWidth * 0.26f).coerceIn(12.dp, 20.dp)
             } else {
                 (slotWidth * 0.40f).coerceIn(16.dp, 30.dp)
             }
-            val maxBarHeight = dimens.barChartHeight * 0.56f
-            val chartHeight = if (hasIncome) dimens.barChartHeight * 1.15f else dimens.barChartHeight
+            val maxBarHeight = dimens.barChartHeight * 0.50f
+            val chartHeight = if (hasIncome) dimens.barChartHeight * 1.24f else dimens.barChartHeight * 1.08f
+            val visibleSlots = (viewportWidth / slotWidth).toInt().coerceAtLeast(1)
 
-            LaunchedEffect(bars.size, totalContentWidth) {
-                if (!initialScrollDone && bars.size > 6) {
-                    val selectedIndex = bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1)
-                    val targetPx = with(density) {
-                        ((slotWidth * (selectedIndex + 1)) - viewportWidth).coerceAtLeast(0.dp).roundToPx()
+            LaunchedEffect(selectedBar?.period, bars.size) {
+                if (bars.isEmpty()) return@LaunchedEffect
+                val targetPeriod = selectedBar?.period
+                val isFirstRun = lastScrolledPeriod == null
+                val targetStart = (selectedIndex - (visibleSlots - 1).coerceAtLeast(1)).coerceAtLeast(0)
+                if (isFirstRun) {
+                    listState.scrollToItem(targetStart)
+                    lastScrolledPeriod = targetPeriod
+                } else if (targetPeriod != lastScrolledPeriod) {
+                    val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+                    if (selectedIndex !in visibleIndices) {
+                        listState.animateScrollToItem((selectedIndex - (visibleSlots / 2)).coerceAtLeast(0))
                     }
-                    scrollState.scrollTo(targetPx)
-                    initialScrollDone = true
+                    lastScrolledPeriod = targetPeriod
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState)
-                    .testTag("monthly_bar_graph_scroll_container")
+                    .height(chartHeight)
             ) {
-                Box(
+                // Viewport-sized horizontal reference grid lines + dashed overall budget line (O(1) draw cost)
+                Canvas(
                     modifier = Modifier
-                        .width(totalContentWidth)
-                        .height(chartHeight)
+                        .fillMaxSize()
+                        .testTag(if (hasOverallBudget) "overall_budget_trend_canvas" else "monthly_bar_grid_canvas")
                 ) {
-                    // Background Horizontal M3 Reference Grid Lines (inspired by FIR Equalizer)
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val bottomLabelReservePx = (dimens.itemSpacing * 1.05f + 18.dp).toPx()
-                        val maxBarAreaPx = maxBarHeight.toPx()
-                        val barBottomY = (size.height - bottomLabelReservePx).coerceAtLeast(maxBarAreaPx)
-                        for (step in 0..3) {
-                            val y = barBottomY - (maxBarAreaPx * (step / 3f))
-                            drawLine(
-                                color = gridLineColor,
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                        }
+                    val bottomLabelReservePx = (dimens.itemSpacing * 1.05f + 32.dp).toPx()
+                    val maxBarAreaPx = maxBarHeight.toPx()
+                    val barBottomY = (size.height - bottomLabelReservePx).coerceAtLeast(maxBarAreaPx)
+                    for (step in 0..3) {
+                        val y = barBottomY - (maxBarAreaPx * (step / 3f))
+                        drawLine(
+                            color = gridLineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.dp.toPx()
+                        )
                     }
+                    if (hasOverallBudget) {
+                        val budgetFraction = (overallBudget / maxReference).toFloat().coerceIn(0.08f, 1f)
+                        val budgetY = (barBottomY - maxBarAreaPx * budgetFraction)
+                            .coerceIn(8.dp.toPx(), barBottomY - 4.dp.toPx())
+                        drawLine(
+                            color = budgetLineColor.copy(alpha = 0.78f),
+                            start = Offset(4.dp.toPx(), budgetY),
+                            end = Offset(size.width - 4.dp.toPx(), budgetY),
+                            strokeWidth = 1.8.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        )
+                    }
+                }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        bars.forEach { bar ->
-                            val expFraction = (bar.expenseTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
-                            val incFraction = (bar.incomeTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
-                            val isBarAboveBudget = hasOverallBudget && bar.expenseTotal > overallBudget
-                            val expBarColor = when {
-                                hasOverallBudget && bar.isSelected -> if (isBarAboveBudget) BudgetDangerCoral else BudgetSafeGreen
-                                hasOverallBudget -> if (isBarAboveBudget) {
-                                    BudgetDangerCoral.copy(alpha = 0.56f)
-                                } else {
-                                    BudgetSafeGreen.copy(alpha = 0.52f)
-                                }
-                                bar.isSelected -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
-                            }
-                            val incBarColor = if (bar.isSelected) {
-                                PersonalBadgeTeal
+                LazyRow(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 6.dp)
+                        .testTag("monthly_bar_graph_scroll_container"),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    itemsIndexed(
+                        items = bars,
+                        key = { _, bar -> "${bar.period.year}_${bar.period.month}" }
+                    ) { _, bar ->
+                        val expFraction = (bar.expenseTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
+                        val incFraction = (bar.incomeTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
+                        val isBarAboveBudget = hasOverallBudget && bar.expenseTotal > overallBudget
+                        val expBarColor = when {
+                            hasOverallBudget && bar.isSelected -> if (isBarAboveBudget) BudgetDangerCoral else BudgetSafeGreen
+                            hasOverallBudget -> if (isBarAboveBudget) {
+                                BudgetDangerCoral.copy(alpha = 0.56f)
                             } else {
-                                PersonalBadgeTeal.copy(alpha = 0.62f)
+                                BudgetSafeGreen.copy(alpha = 0.52f)
                             }
-                            val amountText = if (bar.expenseTotal > 0) {
-                                val arrow = if (hasOverallBudget) {
-                                    if (isBarAboveBudget) "▲" else "▼"
-                                } else {
-                                    ""
-                                }
-                                "$arrow${formatCompactCurrency(bar.expenseTotal, currencySymbol)}"
+                            bar.isSelected -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+                        }
+                        val incBarColor = if (bar.isSelected) {
+                            PersonalBadgeTeal
+                        } else {
+                            PersonalBadgeTeal.copy(alpha = 0.62f)
+                        }
+                        val amountText = if (bar.expenseTotal > 0) {
+                            val arrow = if (hasOverallBudget) {
+                                if (isBarAboveBudget) "▲" else "▼"
                             } else {
-                                "-"
+                                ""
                             }
+                            "$arrow${formatCompactCurrency(bar.expenseTotal, currencySymbol)}"
+                        } else {
+                            "-"
+                        }
+                        val isYearStart = bar.period.month == java.util.Calendar.JANUARY
+                        val yearBadgeText = if (isYearStart || bar.isSelected) {
+                            bar.period.year.toString()
+                        } else {
+                            "'%02d".format(bar.period.year % 100)
+                        }
 
-                            Column(
-                                modifier = Modifier
-                                    .width(slotWidth)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        if (bar.isSelected) {
-                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                    .clickable {
-                                        performHaptic()
-                                        onSelectMonth(bar.period)
+                        Column(
+                            modifier = Modifier
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (bar.isSelected) {
+                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        Color.Transparent
                                     }
-                                    .padding(horizontal = 2.dp, vertical = 4.dp)
-                                    .testTag("month_bar_column_${bar.period.year}_${bar.period.month}"),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom
-                            ) {
-                                if (bar.incomeTotal > 0.0) {
-                                    Text(
-                                        text = "+${formatCompactCurrency(bar.incomeTotal, currencySymbol)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                        color = PersonalBadgeTeal,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        modifier = Modifier.testTag("month_income_label_${bar.period.year}_${bar.period.month}")
-                                    )
-                                }
-                                Text(
-                                    text = amountText,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                    color = when {
-                                        hasOverallBudget && bar.expenseTotal > 0 -> if (isBarAboveBudget) BudgetDangerCoral else BudgetSafeGreen
-                                        bar.isSelected -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontWeight = if (bar.isSelected || hasOverallBudget) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    verticalAlignment = Alignment.Bottom,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
+                                .clickable {
+                                    performHaptic()
+                                    onSelectMonth(bar.period)
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                .testTag("month_bar_column_${bar.period.year}_${bar.period.month}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom
+                        ) {
+                            if (bar.incomeTotal > 0.0) {
+                                Text(
+                                    text = "+${formatCompactCurrency(bar.incomeTotal, currencySymbol)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                    color = PersonalBadgeTeal,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    modifier = Modifier.testTag("month_income_label_${bar.period.year}_${bar.period.month}")
+                                )
+                            }
+                            Text(
+                                text = amountText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                color = when {
+                                    hasOverallBudget && bar.expenseTotal > 0 -> if (isBarAboveBudget) BudgetDangerCoral else BudgetSafeGreen
+                                    bar.isSelected -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (bar.isSelected || hasOverallBudget) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(singleBarWidth)
+                                        .height((maxBarHeight * expFraction).coerceAtLeast(8.dp))
+                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                        .background(expBarColor)
+                                )
+                                if (bar.incomeTotal > 0.0) {
                                     Box(
                                         modifier = Modifier
                                             .width(singleBarWidth)
-                                            .height((maxBarHeight * expFraction).coerceAtLeast(8.dp))
+                                            .height((maxBarHeight * incFraction).coerceAtLeast(8.dp))
                                             .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
-                                            .background(expBarColor)
-                                    )
-                                    if (bar.incomeTotal > 0.0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(singleBarWidth)
-                                                .height((maxBarHeight * incFraction).coerceAtLeast(8.dp))
-                                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
-                                                .background(incBarColor)
-                                                .testTag("month_income_bar_${bar.period.year}_${bar.period.month}")
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(5.dp))
-                                Text(
-                                    text = bar.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (bar.isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (bar.isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-
-                    // Smooth Bezier Curve + Gradient Fill + Circular Nodes for Salary / Income
-                    if (hasIncome && bars.isNotEmpty()) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("salary_income_trend_canvas")
-                        ) {
-                            val bottomLabelReservePx = (dimens.itemSpacing * 1.05f + 18.dp).toPx()
-                            val maxBarAreaPx = maxBarHeight.toPx()
-                            val barBottomY = (size.height - bottomLabelReservePx).coerceAtLeast(maxBarAreaPx)
-                            val slotPx = size.width / bars.size.coerceAtLeast(1)
-
-                            val incomePoints = bars.mapIndexed { index, bar ->
-                                val frac = if (bar.incomeTotal > 0.0) {
-                                    (bar.incomeTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
-                                } else {
-                                    0.04f
-                                }
-                                val cx = slotPx * (index + 0.5f)
-                                val cy = (barBottomY - maxBarAreaPx * frac).coerceIn(6.dp.toPx(), barBottomY - 4.dp.toPx())
-                                Offset(cx, cy)
-                            }
-
-                            if (incomePoints.size >= 2) {
-                                val area = buildSmoothAreaPath(incomePoints, barBottomY)
-                                drawPath(
-                                    path = area,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(PersonalBadgeTeal.copy(alpha = 0.22f), Color.Transparent),
-                                        startY = barBottomY - maxBarAreaPx,
-                                        endY = barBottomY
-                                    )
-                                )
-                                drawPath(
-                                    path = buildSmoothBezierPath(incomePoints),
-                                    color = PersonalBadgeTeal,
-                                    style = Stroke(
-                                        width = 2.6.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
-                                    )
-                                )
-                            }
-
-                            incomePoints.forEachIndexed { index, point ->
-                                val bar = bars[index]
-                                if (bar.incomeTotal > 0.0) {
-                                    val nodeRadius = if (bar.isSelected) 5.6.dp.toPx() else 4.2.dp.toPx()
-                                    drawCircle(
-                                        color = surfaceColor,
-                                        radius = nodeRadius + 2.dp.toPx(),
-                                        center = point
-                                    )
-                                    drawCircle(
-                                        color = PersonalBadgeTeal,
-                                        radius = nodeRadius,
-                                        center = point
+                                            .background(incBarColor)
+                                            .testTag("month_income_bar_${bar.period.year}_${bar.period.month}")
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    // Smooth Bezier Curve + Gradient Fill + Circular Nodes for Overall Budget & Spend
-                    if (hasOverallBudget && bars.isNotEmpty()) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("overall_budget_trend_canvas")
-                        ) {
-                            val bottomLabelReservePx = (dimens.itemSpacing * 1.05f + 18.dp).toPx()
-                            val maxBarAreaPx = maxBarHeight.toPx()
-                            val barBottomY = (size.height - bottomLabelReservePx).coerceAtLeast(maxBarAreaPx)
-
-                            val budgetFraction = (overallBudget / maxReference).toFloat().coerceIn(0.08f, 1f)
-                            val budgetY = (barBottomY - maxBarAreaPx * budgetFraction).coerceIn(8.dp.toPx(), barBottomY - 4.dp.toPx())
-
-                            drawLine(
-                                color = budgetLineColor.copy(alpha = 0.72f),
-                                start = Offset(4.dp.toPx(), budgetY),
-                                end = Offset(size.width - 4.dp.toPx(), budgetY),
-                                strokeWidth = 1.8.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Text(
+                                text = bar.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (bar.isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (bar.isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
                             )
-
-                            val slotPx = size.width / bars.size.coerceAtLeast(1)
-                            val trendPoints = bars.mapIndexed { index, bar ->
-                                val frac = (bar.expenseTotal / maxReference).toFloat().coerceIn(0.08f, 1f)
-                                val cx = slotPx * (index + 0.5f)
-                                val cy = (barBottomY - maxBarAreaPx * frac).coerceIn(6.dp.toPx(), barBottomY - 4.dp.toPx())
-                                Offset(cx, cy)
-                            }
-
-                            if (trendPoints.size >= 2) {
-                                val area = buildSmoothAreaPath(trendPoints, barBottomY)
-                                drawPath(
-                                    path = area,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(primaryColor.copy(alpha = 0.25f), Color.Transparent),
-                                        startY = barBottomY - maxBarAreaPx,
-                                        endY = barBottomY
-                                    )
-                                )
-                                drawPath(
-                                    path = buildSmoothBezierPath(trendPoints),
-                                    color = primaryColor,
-                                    style = Stroke(
-                                        width = 2.6.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
-                                    )
-                                )
-                            }
-
-                            trendPoints.forEachIndexed { index, point ->
-                                val bar = bars[index]
-                                val isAbove = bar.expenseTotal > overallBudget
-                                val nodeColor = if (isAbove) BudgetDangerCoral else BudgetSafeGreen
-                                val nodeRadius = if (bar.isSelected) 5.8.dp.toPx() else 4.4.dp.toPx()
-                                drawCircle(
-                                    color = surfaceColor,
-                                    radius = nodeRadius + 2.dp.toPx(),
-                                    center = point
-                                )
-                                drawCircle(
-                                    color = nodeColor,
-                                    radius = nodeRadius,
-                                    center = point
-                                )
-                            }
+                            Text(
+                                text = yearBadgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                fontWeight = if (isYearStart || bar.isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isYearStart || bar.isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                },
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -5408,29 +5322,45 @@ fun AxioMonthlySpendBarStrip(
 ) {
     if (bars.isEmpty()) return
     val performHaptic = rememberAppHapticPerformer()
-    val scrollState = rememberScrollState()
-    val density = LocalDensity.current
+    val selectedIdx = remember(bars) {
+        bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1).coerceAtLeast(0)
+    }
+    val selectedPeriod = bars.getOrNull(selectedIdx)?.period
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (selectedIdx - 4).coerceAtLeast(0)
+    )
+    var lastScrolledPeriod by remember { mutableStateOf<YearMonthPeriod?>(null) }
     val maxMetric = remember(bars, useIncomeBars) {
         (bars.maxOfOrNull { if (useIncomeBars) it.incomeTotal else it.expenseTotal } ?: 1.0).coerceAtLeast(1.0)
     }
     val barColor = if (useIncomeBars) BudgetSafeGreen else MaterialTheme.colorScheme.primary
 
-    LaunchedEffect(bars.size) {
-        val selectedIdx = bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1)
-        val scrollPx = with(density) { ((selectedIdx - 2).coerceAtLeast(0) * 62).dp.roundToPx() }
-        scrollState.scrollTo(scrollPx)
+    LaunchedEffect(selectedPeriod, bars.size) {
+        if (lastScrolledPeriod == null) {
+            listState.scrollToItem((selectedIdx - 4).coerceAtLeast(0))
+            lastScrolledPeriod = selectedPeriod
+        } else if (selectedPeriod != lastScrolledPeriod) {
+            val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+            if (selectedIdx !in visibleIndices) {
+                listState.animateScrollToItem((selectedIdx - 2).coerceAtLeast(0))
+            }
+            lastScrolledPeriod = selectedPeriod
+        }
     }
 
-    Row(
+    LazyRow(
+        state = listState,
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(scrollState)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("axio_monthly_spend_bar_strip"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        bars.forEach { bar ->
+        itemsIndexed(
+            items = bars,
+            key = { _, bar -> "${bar.period.year}_${bar.period.month}" }
+        ) { _, bar ->
             val metricValue = if (useIncomeBars) bar.incomeTotal else bar.expenseTotal
             val fraction = if (metricValue > 0.0) {
                 (metricValue / maxMetric).toFloat().coerceIn(0.10f, 1f)
@@ -5448,10 +5378,16 @@ fun AxioMonthlySpendBarStrip(
             } else {
                 Color.Transparent
             }
+            val isYearStart = bar.period.month == java.util.Calendar.JANUARY
+            val yearLabel = if (isYearStart || bar.isSelected) {
+                bar.period.year.toString()
+            } else {
+                "'%02d".format(bar.period.year % 100)
+            }
             Column(
                 modifier = Modifier
-                    .width(56.dp)
-                    .height(132.dp)
+                    .width(60.dp)
+                    .height(144.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(selectedBg)
                     .clickable {
@@ -5488,7 +5424,7 @@ fun AxioMonthlySpendBarStrip(
                             }
                         )
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = bar.label,
                     style = MaterialTheme.typography.labelSmall,
@@ -5497,6 +5433,17 @@ fun AxioMonthlySpendBarStrip(
                         MaterialTheme.colorScheme.onSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1
+                )
+                Text(
+                    text = yearLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                    fontWeight = if (isYearStart || bar.isSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isYearStart || bar.isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     },
                     maxLines = 1
                 )
