@@ -98,6 +98,80 @@ enum class AccountLimitPeriod(val label: String) {
     }
 }
 
+enum class CreditCardRuleKind(val label: String) {
+    SPEND_TARGET("Spend Target"),
+    SPEND_LIMIT("Spend Limit");
+
+    companion object {
+        fun fromRaw(raw: String?): CreditCardRuleKind {
+            return entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: SPEND_TARGET
+        }
+    }
+}
+
+enum class CreditCardRulePeriod(val label: String, val shortLabel: String) {
+    YEARLY("Yearly", "Year"),
+    QUARTERLY("Quarterly", "Quarter"),
+    HALF_YEARLY("Half-Yearly", "6 Mo"),
+    MONTHLY("Monthly", "Month"),
+    CUSTOM("Custom", "Custom");
+
+    companion object {
+        fun fromRaw(raw: String?): CreditCardRulePeriod {
+            return entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: YEARLY
+        }
+    }
+}
+
+data class CreditCardSpendRule(
+    val id: String = "",
+    val accountId: String = "",
+    val accountName: String = "",
+    val label: String = "",
+    val kind: CreditCardRuleKind = CreditCardRuleKind.SPEND_TARGET,
+    val amount: Double = 0.0,
+    val period: CreditCardRulePeriod = CreditCardRulePeriod.YEARLY,
+    val startYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+    val startMonth: Int = 1,       // 0 = Auto current month (for MONTHLY), 1..12 = Jan..Dec
+    val startDay: Int = 1,         // 1..31
+    val quarter: Int = 0,          // 0 = Auto current quarter/half, 1..4 for QUARTERLY, 1..2 for HALF_YEARLY
+    val durationMonths: Int = 12,  // Used for CUSTOM period when no explicit start/end millis set
+    val customStartMillis: Long = 0L,
+    val customEndMillis: Long = 0L,
+    val recurringYearly: Boolean = true,
+    val isEnabled: Boolean = true
+)
+
+data class CreditCardRuleProgress(
+    val rule: CreditCardSpendRule,
+    val spent: Double,
+    val periodLabel: String,
+    val dateRangeLabel: String,
+    val windowStartMillis: Long,
+    val windowEndMillis: Long
+) {
+    val progressFraction: Float
+        get() = if (rule.amount > 0.0) (spent / rule.amount).toFloat().coerceAtLeast(0f) else 0f
+
+    val percentage: Int
+        get() = if (rule.amount > 0.0) ((spent / rule.amount) * 100.0).toInt() else 0
+
+    val remaining: Double
+        get() = (rule.amount - spent).coerceAtLeast(0.0)
+
+    val overAmount: Double
+        get() = (spent - rule.amount).coerceAtLeast(0.0)
+
+    val isTargetReached: Boolean
+        get() = rule.kind == CreditCardRuleKind.SPEND_TARGET && rule.amount > 0.0 && spent >= rule.amount
+
+    val isLimitExceeded: Boolean
+        get() = rule.kind == CreditCardRuleKind.SPEND_LIMIT && rule.amount > 0.0 && spent >= rule.amount
+
+    val isLimitWarning: Boolean
+        get() = rule.kind == CreditCardRuleKind.SPEND_LIMIT && rule.amount > 0.0 && percentage >= 80 && !isLimitExceeded
+}
+
 @IgnoreExtraProperties
 data class FinancialAccount(
     @DocumentId val id: String = "",

@@ -782,17 +782,16 @@ private fun resolveTransactionMemberVisuals(
 
     val isSelf = (uiState.currentUserId.isNotBlank() && tx.userId.equals(uiState.currentUserId, ignoreCase = true)) ||
         (tx.userId.isBlank() && tx.userName.equals(uiState.userProfile?.displayName ?: "", ignoreCase = true))
+    if (isSelf) return null
+
     val memberKey = tx.userId.ifBlank { tx.userName.trim() }
-    val displayName = when {
-        isSelf -> "You"
-        else -> uiState.household?.memberNames?.get(tx.userId)?.takeIf { it.isNotBlank() }
-            ?: tx.userName.takeIf { it.isNotBlank() }
-            ?: uiState.household?.memberEmails?.get(tx.userId)?.substringBefore("@")?.takeIf { it.isNotBlank() }
-            ?: "Family Member"
-    }
+    val displayName = uiState.household?.memberNames?.get(tx.userId)?.takeIf { it.isNotBlank() }
+        ?: tx.userName.takeIf { it.isNotBlank() }
+        ?: uiState.household?.memberEmails?.get(tx.userId)?.substringBefore("@")?.takeIf { it.isNotBlank() }
+        ?: "Family Member"
     val accent = familyMemberAccentColor(
         memberKey = memberKey,
-        isCurrentUser = isSelf,
+        isCurrentUser = false,
         orderedOtherMemberKeys = orderedOtherMemberKeys
     )
     return displayName to accent
@@ -2911,6 +2910,7 @@ fun AllTransactionsScreen(
 @Composable
 fun HouseholdTabScreen(
     uiState: OneFamilyDashboardUiState,
+    currentUserId: String = "",
     currentUserName: String = "",
     currentUserEmail: String = "",
     onUpdateUserName: (String) -> Unit = {},
@@ -2936,6 +2936,8 @@ fun HouseholdTabScreen(
     onJoinByCode: (String) -> Unit,
     onInviteByEmail: (String) -> Unit,
     onAcceptEmailInvite: (Household) -> Unit,
+    onLeaveHousehold: () -> Unit = {},
+    onRemoveMember: (String) -> Unit = {},
     initialCategory: SettingsCategory? = null,
     onOpenSpendReport: (com.example.data.sms.SpendSummaryPeriod) -> Unit = {},
     onUpdateAutoLearningSettings: (AutoLearningSettings) -> Unit = {},
@@ -3103,6 +3105,7 @@ fun HouseholdTabScreen(
 
             SettingsCategory.FAMILY -> FamilyHouseholdSettingsPage(
                 uiState = uiState,
+                currentUserId = currentUserId,
                 currency = currency,
                 householdFeatureEnabled = householdFeatureEnabled,
                 clipboardManager = clipboardManager,
@@ -3110,6 +3113,8 @@ fun HouseholdTabScreen(
                 onJoinByCode = onJoinByCode,
                 onInviteByEmail = onInviteByEmail,
                 onAcceptEmailInvite = onAcceptEmailInvite,
+                onLeaveHousehold = onLeaveHousehold,
+                onRemoveMember = onRemoveMember,
                 onBackClick = { selectedCategory = null }
             )
 
@@ -3158,6 +3163,9 @@ fun HouseholdTabScreen(
             SettingsCategory.ADVANCED -> AdvancedSettingsPage(
                 expertFeatureFlags = expertFeatureFlags,
                 crashlyticsSettings = crashlyticsSettings,
+                accountSummaries = uiState.accountSummaries,
+                currency = currency,
+                creditCardSpendRules = uiState.creditCardSpendRules,
                 onBackClick = { selectedCategory = null }
             )
                 }

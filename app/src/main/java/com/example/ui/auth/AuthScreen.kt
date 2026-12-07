@@ -43,10 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
@@ -907,37 +904,6 @@ fun AuthScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    onClick = {
-                        performHaptic()
-                        val nextMode = when (currentThemeMode) {
-                            AppThemeMode.SYSTEM -> AppThemeMode.LIGHT
-                            AppThemeMode.LIGHT -> AppThemeMode.DARK
-                            AppThemeMode.DARK -> AppThemeMode.SYSTEM
-                        }
-                        LocalAccountSessionManager.setThemeMode(context, nextMode)
-                    },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .testTag("auth_quick_theme_cycle_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val modeIcon = when (currentThemeMode) {
-                            AppThemeMode.LIGHT -> Icons.Default.LightMode
-                            AppThemeMode.DARK -> Icons.Default.DarkMode
-                            AppThemeMode.SYSTEM -> Icons.Default.BrightnessAuto
-                        }
-                        Icon(
-                            imageVector = modeIcon,
-                            contentDescription = "Cycle Theme Mode",
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-
                 Button(
                     onClick = performUsernameSubmit,
                     enabled = !isLoading,

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -64,13 +67,16 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -79,10 +85,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,7 +113,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.LocalAccountSessionManager
+import com.example.data.model.AccountSectionType
 import com.example.data.model.CrashlyticsSettings
+import com.example.data.model.CreditCardRuleProgress
+import com.example.data.model.CreditCardSpendRule
 import com.example.data.model.ExpertFeatureFlagsSettings
 import com.example.data.model.FamilyCurrencyOption
 import com.example.data.model.FcmPushSettings
@@ -112,8 +126,12 @@ import com.example.data.model.WallpaperColorAccent
 import com.example.data.model.WallpaperDensity
 import com.example.data.model.WallpaperPatternStyle
 import com.example.data.model.WallpaperSettings
+import com.example.ui.components.AddEditCreditCardRuleDialog
 import com.example.ui.components.AppTimePickerDialog
+import com.example.ui.components.CreditCardAdvancedRulesCard
 import com.example.ui.components.ExpressiveCutoutAppearanceHeroCard
+import com.example.ui.components.FamilyInviteQrDialog
+import com.example.ui.components.FamilyQrScannerDialog
 import com.example.ui.components.FinanceWallpaperPreviewBanner
 import com.example.ui.components.M3CheckmarkSwitch
 import com.example.ui.components.MasterFeatureToggleBanner
@@ -131,6 +149,8 @@ import com.example.ui.theme.LocalAppDimens
 import com.example.ui.theme.ReceiptMonoFontFamily
 import com.example.ui.theme.groupedCardShape
 import com.example.ui.theme.rememberAppHapticPerformer
+import com.example.ui.viewmodel.AccountSpendSummary
+import com.example.ui.viewmodel.CreditCardRulePeriodUtils
 import com.example.ui.viewmodel.OneFamilyDashboardUiState
 import com.example.ui.viewmodel.SmsSyncPeriodOption
 import kotlin.math.roundToInt
@@ -219,9 +239,9 @@ internal fun SettingsCategoryListPage(
                 }
                 SettingsCategory.CURRENCY_DATA -> "Preferred currency ($currency) and CSV export"
                 SettingsCategory.ADVANCED -> if (expertModeEnabled) {
-                    "Crash analytics and diagnostics enabled"
+                    "Card targets, custom limits & diagnostics enabled"
                 } else {
-                    "Crash analytics and diagnostics"
+                    "Card spend targets, custom limits & diagnostics"
                 }
             }
 
@@ -1048,9 +1068,11 @@ internal fun AppearanceSettingsPage(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FamilyHouseholdSettingsPage(
     uiState: OneFamilyDashboardUiState,
+    currentUserId: String,
     currency: String,
     householdFeatureEnabled: Boolean,
     clipboardManager: ClipboardManager,
@@ -1058,6 +1080,8 @@ internal fun FamilyHouseholdSettingsPage(
     onJoinByCode: (String) -> Unit,
     onInviteByEmail: (String) -> Unit,
     onAcceptEmailInvite: (Household) -> Unit,
+    onLeaveHousehold: () -> Unit,
+    onRemoveMember: (String) -> Unit,
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -1068,6 +1092,109 @@ internal fun FamilyHouseholdSettingsPage(
     var newHouseholdLimit by remember { mutableStateOf("") }
     var joinCodeInput by remember { mutableStateOf("") }
     var inviteEmailInput by remember { mutableStateOf("") }
+    var setupModeIsCreate by remember { mutableStateOf(false) }
+    var showQrScannerDialog by remember { mutableStateOf(false) }
+    var showFamilyQrDialog by remember { mutableStateOf(false) }
+    var autoOpenQrAfterCreate by remember { mutableStateOf(false) }
+    var showLeaveHouseholdDialog by remember { mutableStateOf(false) }
+    var memberPendingRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(uiState.household?.id, autoOpenQrAfterCreate) {
+        if (autoOpenQrAfterCreate && uiState.household != null) {
+            showFamilyQrDialog = true
+            autoOpenQrAfterCreate = false
+        }
+    }
+
+    if (showQrScannerDialog) {
+        FamilyQrScannerDialog(
+            onCodeScanned = { scannedCode ->
+                showQrScannerDialog = false
+                joinCodeInput = scannedCode
+                onJoinByCode(scannedCode)
+            },
+            onDismiss = { showQrScannerDialog = false }
+        )
+    }
+
+    if (showFamilyQrDialog && uiState.household != null) {
+        FamilyInviteQrDialog(
+            household = uiState.household,
+            onDismiss = { showFamilyQrDialog = false }
+        )
+    }
+
+    if (showLeaveHouseholdDialog && uiState.household != null) {
+        val activeHousehold = uiState.household
+        val isSoleMember = activeHousehold.memberUids.size <= 1
+        AlertDialog(
+            onDismissRequest = { showLeaveHouseholdDialog = false },
+            title = { Text(if (isSoleMember) "Leave & Delete Family?" else "Leave Family?") },
+            text = {
+                Text(
+                    if (isSoleMember) {
+                        "You are the only member in '${activeHousehold.name}'. Leaving will delete this family group. You can join or create another family anytime."
+                    } else {
+                        "Leave '${activeHousehold.name}'? Your personal ledger remains intact, and you can rejoin or join another family anytime."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        performHaptic()
+                        showLeaveHouseholdDialog = false
+                        onLeaveHousehold()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_leave_family_button")
+                ) {
+                    Text(if (isSoleMember) "Leave & Delete" else "Leave Family")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveHouseholdDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val pendingRemoval = memberPendingRemoval
+    if (pendingRemoval != null && uiState.household != null) {
+        val (targetUid, targetName) = pendingRemoval
+        AlertDialog(
+            onDismissRequest = { memberPendingRemoval = null },
+            title = { Text("Remove Member?") },
+            text = {
+                Text("Remove $targetName from '${uiState.household.name}'? They will no longer see or sync into this shared family budget.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        performHaptic()
+                        memberPendingRemoval = null
+                        onRemoveMember(targetUid)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_remove_member_button")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPendingRemoval = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsCategoryDetailHeader(title = SettingsCategory.FAMILY.title, onBackClick = onBackClick)
@@ -1081,7 +1208,7 @@ internal fun FamilyHouseholdSettingsPage(
             item {
                 MasterFeatureToggleBanner(
                     title = "Family Household",
-                    subtitle = "Enable shared family ledger, invites & budgets",
+                    subtitle = "Show shared family switcher & budgets on Home",
                     checked = householdFeatureEnabled,
                     onCheckedChange = { enabled ->
                         LocalAccountSessionManager.setHouseholdFeatureEnabled(context, enabled)
@@ -1094,375 +1221,605 @@ internal fun FamilyHouseholdSettingsPage(
                 )
             }
 
-            if (householdFeatureEnabled) {
-                val household = uiState.household
+            val household = uiState.household
 
-                if (household == null) {
-                    if (uiState.pendingEmailInvites.isNotEmpty()) {
-                        item {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = dimens.horizontalPadding),
-                                shape = RoundedCornerShape(24.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                                )
-                            ) {
-                                Column(modifier = Modifier.padding(dimens.cardPadding)) {
-                                    uiState.pendingEmailInvites.forEach { inv ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = inv.name,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Button(
-                                                onClick = { onAcceptEmailInvite(inv) },
-                                                shape = RoundedCornerShape(50)
-                                            ) {
-                                                Text("Join")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Box(modifier = Modifier.padding(horizontal = dimens.horizontalPadding)) {
-                            ReceiptTicketCard(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = MaterialTheme.colorScheme.onSurface
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .padding(dimens.cardPadding)
-                                        .testTag("household_create_card")
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        SquircleIconBadge(
-                                            icon = Icons.Default.Groups,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            size = 40.dp,
-                                            iconSize = 20.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = "Create Household",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    ReceiptDashedDividerLine()
-                                    val hhNameError = validateDisplayName(newHouseholdName)
-                                    val hhLimitError = validateNonNegativeAmount(newHouseholdLimit)
-                                    OutlinedTextField(
-                                        value = newHouseholdName,
-                                        onValueChange = { newHouseholdName = it.take(60) },
-                                        label = { Text("Household Name") },
-                                        isError = hhNameError != null,
-                                        supportingText = hhNameError?.let { err -> { Text(err) } },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("create_household_name_input")
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    OutlinedTextField(
-                                        value = newHouseholdLimit,
-                                        onValueChange = { newHouseholdLimit = sanitizeDecimalInput(it) },
-                                        label = { Text("Monthly Budget ($currency)") },
-                                        placeholder = { Text("Optional") },
-                                        isError = hhLimitError != null,
-                                        supportingText = hhLimitError?.let { err -> { Text(err) } },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("create_household_limit_input")
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Button(
-                                        onClick = {
-                                            if (hhNameError == null && hhLimitError == null) {
-                                                performHaptic()
-                                                val limit = newHouseholdLimit.trim().toDoubleOrNull() ?: 0.0
-                                                onCreateHousehold(newHouseholdName.trim(), limit)
-                                            }
-                                        },
-                                        enabled = hhNameError == null && hhLimitError == null,
-                                        shape = RoundedCornerShape(50),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("create_household_submit_button")
-                                    ) {
-                                        Text("Create")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
+            if (household == null) {
+                if (uiState.pendingEmailInvites.isNotEmpty()) {
                     item {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = dimens.horizontalPadding)
-                                .testTag("household_join_code_card"),
+                                .padding(horizontal = dimens.horizontalPadding),
                             shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                            )
                         ) {
-                            Column(modifier = Modifier.padding(dimens.cardPadding)) {
+                            Column(
+                                modifier = Modifier.padding(dimens.cardPadding),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    text = "Join with Code",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                                    text = "Pending Family Invitations",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                val joinCodeError = if (joinCodeInput.isNotEmpty()) {
-                                    validateHouseholdJoinCode(joinCodeInput)
-                                } else {
-                                    null
-                                }
-                                OutlinedTextField(
-                                    value = joinCodeInput,
-                                    onValueChange = {
-                                        joinCodeInput = it.filter { ch -> ch.isLetterOrDigit() }.uppercase().take(6)
-                                    },
-                                    label = { Text("6-Character Invite Code") },
-                                    isError = joinCodeError != null,
-                                    supportingText = joinCodeError?.let { err -> { Text(err) } },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("join_household_code_input")
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(
-                                    onClick = {
-                                        if (validateHouseholdJoinCode(joinCodeInput) == null) {
-                                            performHaptic()
-                                            onJoinByCode(joinCodeInput.trim())
+                                uiState.pendingEmailInvites.forEach { inv ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = inv.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                performHaptic()
+                                                onAcceptEmailInvite(inv)
+                                            },
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text("Join")
                                         }
-                                    },
-                                    enabled = validateHouseholdJoinCode(joinCodeInput) == null,
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("join_household_submit_button")
-                                ) {
-                                    Text("Join")
+                                    }
                                 }
                             }
                         }
                     }
-                } else {
-                    item {
-                        Box(modifier = Modifier.padding(horizontal = dimens.horizontalPadding)) {
-                            ReceiptTicketCard(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = MaterialTheme.colorScheme.onSurface
+                }
+
+                item {
+                    Box(modifier = Modifier.padding(horizontal = dimens.horizontalPadding)) {
+                        ReceiptTicketCard(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(dimens.cardPadding)
+                                    .testTag("household_setup_card"),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SquircleIconBadge(
+                                        icon = Icons.Default.Groups,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        size = 42.dp,
+                                        iconSize = 22.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Join or Create Family",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Scan an existing Family QR or create your own QR code to invite family.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                SingleChoiceSegmentedButtonRow(
                                     modifier = Modifier
-                                        .padding(dimens.cardPadding)
-                                        .testTag("household_active_details_card")
+                                        .fillMaxWidth()
+                                        .testTag("settings_family_mode_switcher")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
+                                    val modes = listOf(
+                                        false to "Scan / Join QR",
+                                        true to "Create Family QR"
+                                    )
+                                    modes.forEachIndexed { idx, (isCreate, label) ->
+                                        val selected = setupModeIsCreate == isCreate
+                                        SegmentedButton(
+                                            selected = selected,
+                                            onClick = {
+                                                performHaptic()
+                                                setupModeIsCreate = isCreate
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
+                                            icon = {
+                                                SegmentedButtonDefaults.Icon(active = selected) {
+                                                    Icon(
+                                                        imageVector = if (isCreate) Icons.Default.QrCode2 else Icons.Default.QrCodeScanner,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.testTag(
+                                                if (isCreate) "settings_mode_create_tab" else "settings_mode_join_tab"
+                                            )
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Verified,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
                                             Text(
-                                                text = household.name,
-                                                style = MaterialTheme.typography.titleLarge,
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (household.monthlyBudgetLimit > 0.0) {
-                                            Text(
-                                                text = formatCurrency(household.monthlyBudgetLimit, currency),
-                                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = ReceiptMonoFontFamily),
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
+                                                maxLines = 1
                                             )
                                         }
                                     }
+                                }
 
-                                    ReceiptDashedDividerLine()
+                                ReceiptDashedDividerLine()
 
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer
+                                if (!setupModeIsCreate) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("household_join_code_card"),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Row(
+                                        Button(
+                                            onClick = {
+                                                performHaptic()
+                                                showQrScannerDialog = true
+                                            },
+                                            shape = RoundedCornerShape(50),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                .height(48.dp)
+                                                .testTag("settings_scan_family_qr_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCodeScanner,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Scan Family QR Code", fontWeight = FontWeight.Bold)
+                                        }
+
+                                        val joinCodeError = if (joinCodeInput.isNotEmpty()) {
+                                            validateHouseholdJoinCode(joinCodeInput)
+                                        } else {
+                                            null
+                                        }
+                                        OutlinedTextField(
+                                            value = joinCodeInput,
+                                            onValueChange = {
+                                                joinCodeInput = it.filter { ch -> ch.isLetterOrDigit() }.uppercase().take(6)
+                                            },
+                                            label = { Text("Or 6-Character Invite Code") },
+                                            isError = joinCodeError != null,
+                                            supportingText = joinCodeError?.let { err -> { Text(err) } },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("join_household_code_input")
+                                        )
+
+                                        FilledTonalButton(
+                                            onClick = {
+                                                if (validateHouseholdJoinCode(joinCodeInput) == null) {
+                                                    performHaptic()
+                                                    onJoinByCode(joinCodeInput.trim())
+                                                }
+                                            },
+                                            enabled = validateHouseholdJoinCode(joinCodeInput) == null,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("join_household_submit_button")
+                                        ) {
+                                            Text("Join with Code", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("household_create_card"),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val hhNameError = validateDisplayName(newHouseholdName)
+                                        val hhLimitError = validateNonNegativeAmount(newHouseholdLimit)
+                                        OutlinedTextField(
+                                            value = newHouseholdName,
+                                            onValueChange = { newHouseholdName = it.take(60) },
+                                            label = { Text("Household Name") },
+                                            isError = hhNameError != null,
+                                            supportingText = hhNameError?.let { err -> { Text(err) } },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("create_household_name_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = newHouseholdLimit,
+                                            onValueChange = { newHouseholdLimit = sanitizeDecimalInput(it) },
+                                            label = { Text("Monthly Budget ($currency)") },
+                                            placeholder = { Text("Optional") },
+                                            isError = hhLimitError != null,
+                                            supportingText = hhLimitError?.let { err -> { Text(err) } },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("create_household_limit_input")
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Button(
+                                            onClick = {
+                                                if (hhNameError == null && hhLimitError == null) {
+                                                    performHaptic()
+                                                    val limit = newHouseholdLimit.trim().toDoubleOrNull() ?: 0.0
+                                                    autoOpenQrAfterCreate = true
+                                                    onCreateHousehold(newHouseholdName.trim(), limit)
+                                                }
+                                            },
+                                            enabled = hhNameError == null && hhLimitError == null,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("create_household_submit_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCode2,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Create Family & Generate QR", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = dimens.horizontalPadding)) {
+                        ReceiptTicketCard(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(dimens.cardPadding)
+                                    .testTag("household_active_details_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Verified,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = household.name,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (household.monthlyBudgetLimit > 0.0) {
+                                        Text(
+                                            text = formatCurrency(household.monthlyBudgetLimit, currency),
+                                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = ReceiptMonoFontFamily),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                ReceiptDashedDividerLine()
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = household.joinCode,
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = household.joinCode,
-                                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    performHaptic()
+                                                    showFamilyQrDialog = true
+                                                },
+                                                shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier.testTag("show_family_qr_button")
+                                            ) {
+                                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text("QR")
+                                            }
                                             OutlinedButton(
                                                 onClick = {
                                                     performHaptic()
                                                     clipboardManager.setText(AnnotatedString(household.joinCode))
                                                 },
                                                 shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 modifier = Modifier.testTag("copy_join_code_button")
                                             ) {
                                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
                                                 Text("Copy")
                                             }
                                         }
                                     }
+                                }
 
-                                    Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                                    val inviteEmailError = if (inviteEmailInput.isNotEmpty()) {
-                                        validateEmailAddress(inviteEmailInput)
-                                    } else {
-                                        null
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                val inviteEmailError = if (inviteEmailInput.isNotEmpty()) {
+                                    validateEmailAddress(inviteEmailInput)
+                                } else {
+                                    null
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = inviteEmailInput,
+                                        onValueChange = { inviteEmailInput = it.trim().take(120) },
+                                        label = { Text("Email Address") },
+                                        isError = inviteEmailError != null,
+                                        supportingText = inviteEmailError?.let { err -> { Text(err) } },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PersonAdd, contentDescription = null)
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("invite_member_email_input")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (validateEmailAddress(inviteEmailInput) == null) {
+                                                performHaptic()
+                                                onInviteByEmail(inviteEmailInput.trim())
+                                                inviteEmailInput = ""
+                                            }
+                                        },
+                                        enabled = validateEmailAddress(inviteEmailInput) == null,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .height(54.dp)
+                                            .testTag("send_email_invite_button")
                                     ) {
-                                        OutlinedTextField(
-                                            value = inviteEmailInput,
-                                            onValueChange = { inviteEmailInput = it.trim().take(120) },
-                                            label = { Text("Email Address") },
-                                            isError = inviteEmailError != null,
-                                            supportingText = inviteEmailError?.let { err -> { Text(err) } },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.PersonAdd, contentDescription = null)
-                                            },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(16.dp),
+                                        Text("Invite")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = dimens.horizontalPadding)
+                            .testTag("household_members_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(dimens.cardPadding)) {
+                            val isCurrentUserOwner = household.ownerUid == currentUserId
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Members (${household.memberUids.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isCurrentUserOwner && household.memberUids.size > 1) {
+                                    Text(
+                                        text = "Tap icon to remove",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            household.memberUids.forEach { uid ->
+                                val name = household.memberNames[uid] ?: "Member"
+                                val isOwner = uid == household.ownerUid
+                                val isSelf = uid == currentUserId
+                                val memberSharedSpend = uiState.sharedExpenses
+                                    .filter { it.userId == uid && !it.type.equals("INCOME", ignoreCase = true) }
+                                    .sumOf { it.amount }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("invite_member_email_input")
-                                        )
-                                        Button(
-                                            onClick = {
-                                                if (validateEmailAddress(inviteEmailInput) == null) {
-                                                    performHaptic()
-                                                    onInviteByEmail(inviteEmailInput.trim())
-                                                    inviteEmailInput = ""
-                                                }
-                                            },
-                                            enabled = validateEmailAddress(inviteEmailInput) == null,
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier
-                                                .height(54.dp)
-                                                .testTag("send_email_invite_button")
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(HouseholdBadgeIndigo.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text("Invite")
+                                            Text(
+                                                text = name.take(1).uppercase(),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = HouseholdBadgeIndigo,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isOwner) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = MaterialTheme.colorScheme.primaryContainer
+                                                    ) {
+                                                        Text(
+                                                            text = "Owner",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (isSelf) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                                    ) {
+                                                        Text(
+                                                            text = "You",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = formatCurrency(memberSharedSpend, currency),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                    if (isCurrentUserOwner && !isSelf) {
+                                        IconButton(
+                                            onClick = {
+                                                performHaptic()
+                                                memberPendingRemoval = uid to name
+                                            },
+                                            modifier = Modifier.testTag("remove_member_${uid}_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.PersonRemove,
+                                                contentDescription = "Remove $name from family",
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    item {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = dimens.horizontalPadding)
-                                .testTag("household_members_card"),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = dimens.horizontalPadding)
+                            .testTag("household_leave_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(dimens.cardPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(modifier = Modifier.padding(dimens.cardPadding)) {
-                                Text(
-                                    text = "Members",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
+                            val isSoleMember = household.memberUids.size <= 1
+                            Text(
+                                text = "Family Membership",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isSoleMember) {
+                                    "Leave and delete this family group so you can scan a different Family QR or use personal mode only."
+                                } else {
+                                    "Leave '${household.name}' to return to personal mode or join a different family."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    performHaptic()
+                                    showLeaveHouseholdDialog = true
+                                },
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("leave_family_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                household.memberUids.forEach { uid ->
-                                    val name = household.memberNames[uid] ?: "Member"
-                                    val memberSharedSpend = uiState.sharedExpenses
-                                        .filter { it.userId == uid && !it.type.equals("INCOME", ignoreCase = true) }
-                                        .sumOf { it.amount }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(HouseholdBadgeIndigo.copy(alpha = 0.16f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = name.take(1).uppercase(),
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = HouseholdBadgeIndigo,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(
-                                                text = name,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = formatCurrency(memberSharedSpend, currency),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isSoleMember) "Leave & Delete Family" else "Leave Family",
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -2668,10 +3025,37 @@ internal fun CurrencyAndExportSettingsPage(
 internal fun AdvancedSettingsPage(
     expertFeatureFlags: ExpertFeatureFlagsSettings,
     crashlyticsSettings: CrashlyticsSettings,
+    accountSummaries: List<AccountSpendSummary> = emptyList(),
+    currency: String = "₹",
+    creditCardSpendRules: List<CreditCardSpendRule> = emptyList(),
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
     val context = LocalContext.current
+    var showAddEditRuleDialog by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<CreditCardSpendRule?>(null) }
+
+    val creditCardSummaries = remember(accountSummaries) {
+        accountSummaries.filter { it.section == AccountSectionType.CREDIT_CARD }
+    }
+    val selectableCardAccounts = remember(creditCardSummaries, accountSummaries) {
+        if (creditCardSummaries.isNotEmpty()) {
+            creditCardSummaries.map { it.account }
+        } else {
+            accountSummaries.map { it.account }
+        }
+    }
+    val allEvaluatedRuleProgress = remember(creditCardSpendRules, accountSummaries) {
+        creditCardSpendRules.map { rule ->
+            val matchedSummary = accountSummaries.firstOrNull { summary ->
+                CreditCardRulePeriodUtils.matchesAccount(rule, summary.account)
+            }
+            CreditCardRulePeriodUtils.evaluateSingleRule(
+                rule = rule,
+                accountTransactions = matchedSummary?.allTransactions ?: matchedSummary?.transactions.orEmpty()
+            )
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsCategoryDetailHeader(title = SettingsCategory.ADVANCED.title, onBackClick = onBackClick)
@@ -2720,7 +3104,7 @@ internal fun AdvancedSettingsPage(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Crash Analytics & Diagnostics",
+                                        text = "Credit card targets, custom limits & diagnostics",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -2742,9 +3126,28 @@ internal fun AdvancedSettingsPage(
                         AnimatedVisibility(visible = expertFeatureFlags.expertModeEnabled) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 ReceiptDashedDividerLine()
+
+                                CreditCardAdvancedRulesCard(
+                                    title = "Credit Card Spend Targets & Limits",
+                                    subtitle = "Recurring yearly spend targets (from starting year) & extra year/quarter/month/custom rules",
+                                    rulesProgress = allEvaluatedRuleProgress,
+                                    currencySymbol = currency,
+                                    showCardNameOnItems = true,
+                                    onAddRuleClick = {
+                                        editingRule = null
+                                        showAddEditRuleDialog = true
+                                    },
+                                    onEditRule = { rule ->
+                                        editingRule = rule
+                                        showAddEditRuleDialog = true
+                                    },
+                                    onDeleteRule = { rule ->
+                                        LocalAccountSessionManager.deleteCreditCardSpendRule(context, rule.id)
+                                    }
+                                )
 
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -2814,5 +3217,23 @@ internal fun AdvancedSettingsPage(
                 }
             }
         }
+    }
+
+    if (showAddEditRuleDialog) {
+        AddEditCreditCardRuleDialog(
+            currencySymbol = currency,
+            creditCardAccounts = selectableCardAccounts,
+            lockedAccount = null,
+            editingRule = editingRule,
+            onDismiss = {
+                showAddEditRuleDialog = false
+                editingRule = null
+            },
+            onSave = { savedRule ->
+                LocalAccountSessionManager.upsertCreditCardSpendRule(context, savedRule)
+                showAddEditRuleDialog = false
+                editingRule = null
+            }
+        )
     }
 }

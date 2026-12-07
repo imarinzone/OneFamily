@@ -83,6 +83,7 @@ import com.example.ui.theme.BudgetWarnAmber
 import com.example.ui.theme.LocalAppDimens
 import com.example.ui.theme.rememberAppHapticPerformer
 import com.ritesh.parser.core.TransactionType
+import com.ritesh.parser.core.rules.AdditionalTransactionRulesRegistry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -100,12 +101,13 @@ private data class SampleTestSms(
     val body: String
 )
 
-private val SAMPLE_TEST_SMS_LIST = listOf(
+private val SAMPLE_TEST_SMS_LIST = AdditionalTransactionRulesRegistry.samples.map {
     SampleTestSms(
-        label = "HDFC Card UPI",
-        sender = "AD-HDFCBK-S",
-        body = "Txn Rs.300.00\nOn HDFC Bank Card 5589\nAt *ky8k@pty \nby UPI 042364139744\nOn 06-12\nNot You?\nCall 18002586161/SMS BLOCK CC 5589 to 7308080808"
-    ),
+        label = it.label,
+        sender = it.sender,
+        body = it.body
+    )
+} + listOf(
     SampleTestSms(
         label = "HDFC UPI",
         sender = "VM-HDFCBK-S",

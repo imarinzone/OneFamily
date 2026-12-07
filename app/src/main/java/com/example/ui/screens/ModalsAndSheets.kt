@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -73,11 +75,14 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -143,6 +148,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -160,12 +166,16 @@ import com.example.data.model.AccountLimitPeriod
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
+import com.example.data.model.Household
 import com.example.data.rules.RuleEvaluationResult
 import com.example.data.sms.SmsInboxReader
 import com.example.ui.components.AppTimePickerDialog
 import com.example.ui.components.CategoryBadgeGlyph
+import com.example.ui.components.CategoryWheelOverlayHost
 import com.example.ui.components.CircularTonalIconButton
 import com.example.ui.components.CustomDateRangePickerModal
+import com.example.ui.components.FamilyInviteQrDialog
+import com.example.ui.components.FamilyQrScannerDialog
 import com.example.ui.components.M3CheckmarkSwitch
 import com.example.ui.components.ReceiptDashedDividerLine
 import com.example.ui.components.ReceiptTicketCard
@@ -173,6 +183,7 @@ import com.example.ui.components.SmsSyncPeriodExpressiveSlider
 import com.example.ui.components.SquircleIconBadge
 import com.example.ui.components.ThemeModeSelectorBar
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.categoryWheelLongPressGesture
 import com.example.ui.components.formatCurrency
 import com.example.ui.components.localMillisToUtcPickerDateMillis
 import com.example.ui.components.rememberCustomCategoryEmojis
@@ -413,6 +424,176 @@ internal fun mergeSelectedTimePreservingDate(
     return localCal.timeInMillis
 }
 
+internal fun parseSpaceSeparatedTags(raw: String, maxTags: Int = 10): List<String> {
+    return raw.split(Regex("[\\s,]+"))
+        .map { it.trim().removePrefix("#").take(40) }
+        .filter { it.isNotBlank() }
+        .distinctBy { it.lowercase() }
+        .take(maxTags)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SpaceSeparatedTagButtonsField(
+    tags: List<String>,
+    draftInput: String,
+    onTagsChange: (List<String>) -> Unit,
+    onDraftChange: (String) -> Unit,
+    maxTags: Int = 10,
+    modifier: Modifier = Modifier
+) {
+    val performHaptic = rememberAppHapticPerformer()
+
+    fun commitTokens(tokens: List<String>) {
+        if (tokens.isEmpty() || tags.size >= maxTags) return
+        val existingLower = tags.map { it.lowercase() }.toMutableSet()
+        val updated = tags.toMutableList()
+        var addedAny = false
+        for (rawToken in tokens) {
+            if (updated.size >= maxTags) break
+            val clean = rawToken.trim().removePrefix("#").take(40)
+            if (clean.isNotBlank() && existingLower.add(clean.lowercase())) {
+                updated.add(clean)
+                addedAny = true
+            }
+        }
+        if (addedAny) {
+            performHaptic()
+            onTagsChange(updated)
+        }
+    }
+
+    fun commitCurrentDraft() {
+        val tokens = parseSpaceSeparatedTags(draftInput, maxTags = maxTags)
+        if (tokens.isNotEmpty()) {
+            commitTokens(tokens)
+            onDraftChange("")
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (tags.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tx_tags_button_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                tags.forEach { tag ->
+                    val safeTag = tag.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                    Surface(
+                        onClick = {
+                            performHaptic()
+                            onTagsChange(tags.filterNot { it.equals(tag, ignoreCase = true) })
+                        },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("tx_tag_button_$safeTag")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "#",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove tag $tag",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = draftInput,
+            onValueChange = { incoming ->
+                if (incoming.any { it == ' ' || it == ',' || it == '\n' }) {
+                    val endsWithDelimiter = incoming.last().let { it == ' ' || it == ',' || it == '\n' }
+                    val parts = incoming.split(Regex("[\\s,]+"))
+                    if (endsWithDelimiter) {
+                        commitTokens(parts.filter { it.isNotBlank() })
+                        onDraftChange("")
+                    } else {
+                        val toCommit = parts.dropLast(1).filter { it.isNotBlank() }
+                        val remaining = parts.lastOrNull().orEmpty().take(40)
+                        commitTokens(toCommit)
+                        onDraftChange(remaining)
+                    }
+                } else {
+                    onDraftChange(incoming.take(40))
+                }
+            },
+            enabled = tags.size < maxTags || draftInput.isNotEmpty(),
+            label = { Text("#Tags (${tags.size}/$maxTags)") },
+            placeholder = {
+                Text(
+                    if (tags.isEmpty()) {
+                        "Type a tag & press Space"
+                    } else {
+                        "Add tag + Space"
+                    }
+                )
+            },
+            supportingText = {
+                Text(
+                    if (tags.size >= maxTags) {
+                        "Max $maxTags tags reached · tap any tag button to remove"
+                    } else {
+                        "Press Space after each word to create a tag button"
+                    }
+                )
+            },
+            trailingIcon = if (draftInput.trim().removePrefix("#").isNotBlank() && tags.size < maxTags) {
+                {
+                    IconButton(
+                        onClick = { commitCurrentDraft() },
+                        modifier = Modifier.testTag("tx_tag_add_draft_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Create Tag Button",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { commitCurrentDraft() }),
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_tx_tags_input")
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun InteractiveReceiptSheet(
@@ -488,7 +669,10 @@ private fun InteractiveReceiptSheet(
     var createdAccountsInSession by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
     var showAccountPickerDialog by remember { mutableStateOf(false) }
     var showAddNewAccountFromPicker by remember { mutableStateOf(false) }
-    var tagsInput by remember { mutableStateOf(initialTagsInput) }
+    var selectedTags by remember(initialTagsInput) {
+        mutableStateOf(parseSpaceSeparatedTags(initialTagsInput))
+    }
+    var tagDraftInput by remember(initialTagsInput) { mutableStateOf("") }
     var notes by remember { mutableStateOf(initialNotes) }
     var isShared by remember { mutableStateOf(initialIsShared && hasHousehold) }
     var isExcludedFromExpense by remember { mutableStateOf(initialIsExcludedFromExpense) }
@@ -591,6 +775,10 @@ private fun InteractiveReceiptSheet(
             val resolvedAccount = accountName.trim().ifBlank {
                 selectableAccounts.firstOrNull()?.name ?: "Unassigned Account"
             }
+            val combinedTags = (selectedTags + parseSpaceSeparatedTags(tagDraftInput))
+                .distinctBy { it.lowercase() }
+                .take(10)
+                .joinToString(" ")
             onSave(
                 title.trim().ifBlank { finalCat },
                 amt,
@@ -598,7 +786,7 @@ private fun InteractiveReceiptSheet(
                 finalCat,
                 resolvedAccount,
                 paymentMode,
-                tagsInput.trim(),
+                combinedTags,
                 notes.trim(),
                 isShared,
                 txDateMillis
@@ -606,95 +794,143 @@ private fun InteractiveReceiptSheet(
         }
     }
 
+    val applyCategorySelection: (String) -> Unit = { chosenCat ->
+        val normalized = ExpenseCategories.normalizeCategory(chosenCat)
+        userEditedCategory = true
+        category = normalized
+        if (ExpenseCategories.isSelfTransferCategory(normalized)) {
+            type = "EXPENSE"
+            if (!userEditedExcluded) {
+                isExcludedFromExpense = true
+            }
+        } else if (ExpenseCategories.isIncomeCategory(normalized)) {
+            type = "INCOME"
+        } else {
+            type = "EXPENSE"
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        AnimatedModalSheetContainer(
-            modifier = Modifier.fillMaxWidth(0.94f)
+        CategoryWheelOverlayHost(
+            availableCategories = availableCategories,
+            onCommitCategory = { _, chosenCat ->
+                applyCategorySelection(chosenCat)
+            },
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = dimens.itemSpacing)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                ReceiptTicketCard(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    contentColor = MaterialTheme.colorScheme.onSurface
+                AnimatedModalSheetContainer(
+                    modifier = Modifier
+                        .fillMaxWidth(0.94f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = dimens.cardPadding, vertical = dimens.itemSpacing)
-                            .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy)),
+                            .padding(vertical = dimens.itemSpacing)
+                            .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        ModalSheetDragHandle()
-
-                        // Row 1: Primary Header (Category Emblem + Title + Close/Save always unobstructed on all phone sizes)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        ReceiptTicketCard(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = dimens.cardPadding, vertical = dimens.itemSpacing)
+                                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy)),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                val activeCatEmoji = customEmojis[category.trim().lowercase()]
-                                SquircleIconBadge(
-                                    icon = categoryIcon(category),
-                                    tint = catAccent,
-                                    containerColor = catAccent.copy(alpha = 0.16f),
-                                    size = 42.dp,
-                                    iconSize = 20.dp,
-                                    emoji = activeCatEmoji,
-                                    contentDescription = category
-                                )
-                                Text(
-                                    text = if (showDeleteButton) "Edit Transaction" else "New Transaction",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                                ModalSheetDragHandle()
 
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularTonalIconButton(
-                                    icon = Icons.Default.Close,
-                                    contentDescription = "Close",
-                                    onClick = onDismiss
-                                )
-                                Button(
-                                    onClick = submitReceipt,
-                                    shape = CircleShape,
-                                    contentPadding = PaddingValues(0.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (type == "INCOME") BudgetSafeGreen else MaterialTheme.colorScheme.primary
-                                    ),
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag(saveTestTag)
+                                // Row 1: Primary Header (No 'Edit Transaction' title on Edit page; clean Close + Save controls)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Save Receipt",
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    if (showDeleteButton) {
+                                        CircularTonalIconButton(
+                                            icon = Icons.Default.Close,
+                                            contentDescription = "Close",
+                                            onClick = onDismiss
+                                        )
+                                        Button(
+                                            onClick = submitReceipt,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(0.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (type == "INCOME") BudgetSafeGreen else MaterialTheme.colorScheme.primary
+                                            ),
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag(saveTestTag)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Save Receipt",
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "New Transaction",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularTonalIconButton(
+                                                icon = Icons.Default.Close,
+                                                contentDescription = "Close",
+                                                onClick = onDismiss
+                                            )
+                                            Button(
+                                                onClick = submitReceipt,
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(0.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (type == "INCOME") BudgetSafeGreen else MaterialTheme.colorScheme.primary
+                                                ),
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag(saveTestTag)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Save Receipt",
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                        }
 
                         val amountError = if (attemptedSubmit || amountText.isNotEmpty()) {
                             validatePositiveAmount(amountText)
@@ -724,41 +960,90 @@ private fun InteractiveReceiptSheet(
                         val isIncomeType = type.equals("INCOME", ignoreCase = true)
 
                         val renderCategorySection: @Composable () -> Unit = {
-                            Row(
+                            val activeCategories = if (type == "INCOME") incomeCategories else spendCategories
+                            val divisionTag = if (type == "INCOME") {
+                                "receipt_category_division_income"
+                            } else {
+                                "receipt_category_division_spend"
+                            }
+                            val wheelAnchorTx = remember(title, type, category) {
+                                ExpenseTransaction(
+                                    id = "receipt_editor_wheel",
+                                    title = title.ifBlank { category },
+                                    type = type,
+                                    category = category
+                                )
+                            }
+
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
+                                // Big Centered Active Category Wheel Emblem (Hold & Slide to Spin Wheel)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = catAccent,
+                                    shadowElevation = 8.dp,
+                                    border = BorderStroke(3.dp, Color.White.copy(alpha = 0.92f)),
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .clip(CircleShape)
+                                        .categoryWheelLongPressGesture(
+                                            transaction = wheelAnchorTx,
+                                            availableCategories = activeCategories,
+                                            onTap = {
+                                                performHaptic()
+                                                if (activeCategories.size > 1) {
+                                                    val idx = activeCategories.indexOfFirst {
+                                                        it.equals(category, ignoreCase = true)
+                                                    }
+                                                    val next = activeCategories[(idx + 1) % activeCategories.size]
+                                                    applyCategorySelection(next)
+                                                }
+                                            }
+                                        )
+                                        .testTag("receipt_category_wheel_hero_button")
                                 ) {
-                                    Text(
-                                        text = "Category",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CategoryBadgeGlyph(
+                                            category = category,
+                                            tint = Color.White,
+                                            iconSize = 34.dp,
+                                            customEmoji = customEmojis[category.trim().lowercase()],
+                                            contentDescription = "$category (Hold and slide to spin category wheel)"
+                                        )
+                                    }
+                                }
+
+                                // Centered Active Category Pill + Custom Action
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
                                         color = catAccent.copy(alpha = 0.16f),
                                         modifier = Modifier.testTag("receipt_selected_category_pill")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             CategoryBadgeGlyph(
                                                 category = category,
                                                 tint = catAccent,
-                                                iconSize = 14.dp,
+                                                iconSize = 15.dp,
                                                 customEmoji = customEmojis[category.trim().lowercase()],
                                                 contentDescription = null
                                             )
                                             Text(
                                                 text = category,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = catAccent,
                                                 maxLines = 1,
@@ -766,166 +1051,147 @@ private fun InteractiveReceiptSheet(
                                             )
                                         }
                                     }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        performHaptic()
-                                        showCustomCategoryField = !showCustomCategoryField
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Custom", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-
-                            AnimatedVisibility(visible = showCustomCategoryField) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    OutlinedTextField(
-                                        value = customCategoryEmoji,
-                                        onValueChange = {
-                                            customCategoryEmoji = LocalAccountSessionManager.extractFirstEmojiCluster(it)
-                                        },
-                                        label = { Text("Emoji") },
-                                        placeholder = { Text("✨") },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .width(82.dp)
-                                            .testTag("receipt_custom_category_emoji_input")
-                                    )
-                                    OutlinedTextField(
-                                        value = customCategoryInput,
-                                        onValueChange = {
-                                            customCategoryInput = it.take(40)
-                                            if (it.isNotBlank()) {
-                                                userEditedCategory = true
-                                                val trimmed = ExpenseCategories.normalizeCategory(it.trim())
-                                                category = trimmed
-                                                if (ExpenseCategories.isIncomeCategory(trimmed)) {
-                                                    type = "INCOME"
-                                                }
-                                            }
-                                        },
-                                        label = { Text("Custom Category") },
-                                        isError = customCatError != null,
-                                        supportingText = customCatError?.let { err -> { Text(err) } },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-
-                            val renderCategoryNode: @Composable (String) -> Unit = { cat ->
-                                val isSelected = category.equals(cat, ignoreCase = true)
-                                val chipAccent = categoryAccentColor(cat)
-                                val neutralBg = MaterialTheme.colorScheme.surfaceContainerHighest
-                                val chipEmoji = customEmojis[cat.trim().lowercase()]
-                                val catChipTag = cat.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isSelected) chipAccent else neutralBg,
-                                    shadowElevation = if (isSelected) 4.dp else 0.dp,
-                                    border = if (isSelected) {
-                                        BorderStroke(2.dp, Color.White.copy(alpha = 0.9f))
-                                    } else {
-                                        BorderStroke(1.dp, chipAccent.copy(alpha = 0.35f))
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .semantics { contentDescription = cat }
-                                        .clickable {
+                                    Surface(
+                                        onClick = {
                                             performHaptic()
-                                            userEditedCategory = true
-                                            category = cat
-                                            if (ExpenseCategories.isSelfTransferCategory(cat)) {
-                                                type = "EXPENSE"
-                                                if (!userEditedExcluded) {
-                                                    isExcludedFromExpense = true
-                                                }
-                                            } else if (ExpenseCategories.isIncomeCategory(cat)) {
-                                                type = "INCOME"
-                                            } else {
-                                                type = "EXPENSE"
-                                            }
-                                        }
-                                        .testTag("receipt_category_chip_$catChipTag")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
+                                            showCustomCategoryField = !showCustomCategoryField
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        modifier = Modifier.testTag("receipt_custom_category_toggle_button")
                                     ) {
-                                        CategoryBadgeGlyph(
-                                            category = cat,
-                                            tint = if (isSelected) Color.White else chipAccent,
-                                            iconSize = if (isSelected) 22.dp else 20.dp,
-                                            customEmoji = chipEmoji,
-                                            contentDescription = null
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Custom",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "Hold & slide any icon to spin wheel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                AnimatedVisibility(visible = showCustomCategoryField) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customCategoryEmoji,
+                                            onValueChange = {
+                                                customCategoryEmoji = LocalAccountSessionManager.extractFirstEmojiCluster(it)
+                                            },
+                                            label = { Text("Emoji") },
+                                            placeholder = { Text("✨") },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .width(82.dp)
+                                                .testTag("receipt_custom_category_emoji_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = customCategoryInput,
+                                            onValueChange = {
+                                                customCategoryInput = it.take(40)
+                                                if (it.isNotBlank()) {
+                                                    userEditedCategory = true
+                                                    val trimmed = ExpenseCategories.normalizeCategory(it.trim())
+                                                    category = trimmed
+                                                    if (ExpenseCategories.isIncomeCategory(trimmed)) {
+                                                        type = "INCOME"
+                                                    }
+                                                }
+                                            },
+                                            label = { Text("Custom Category") },
+                                            isError = customCatError != null,
+                                            supportingText = customCatError?.let { err -> { Text(err) } },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }
-                            }
 
-                            val activeCategories = if (type == "INCOME") incomeCategories else spendCategories
-                            val divisionTag = if (type == "INCOME") {
-                                "receipt_category_division_income"
-                            } else {
-                                "receipt_category_division_spend"
-                            }
-                            if (activeCategories.isNotEmpty()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag(divisionTag),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (isEditMode) {
-                                        val orderedEditCategories = remember(activeCategories, initialCategory) {
-                                            val initialNorm = ExpenseCategories.normalizeCategory(initialCategory)
-                                            val match = activeCategories.firstOrNull {
-                                                it.equals(initialNorm, ignoreCase = true)
-                                            }
-                                            if (match != null) {
-                                                listOf(match) + activeCategories.filterNot {
-                                                    it.equals(match, ignoreCase = true)
-                                                }
-                                            } else {
-                                                activeCategories
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                val renderCategoryNode: @Composable (String) -> Unit = { cat ->
+                                    val isSelected = category.equals(cat, ignoreCase = true)
+                                    val chipAccent = categoryAccentColor(cat)
+                                    val neutralBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    val chipEmoji = customEmojis[cat.trim().lowercase()]
+                                    val catChipTag = cat.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                                    val nodeTx = remember(cat, type, title) {
+                                        ExpenseTransaction(
+                                            id = "receipt_node_$catChipTag",
+                                            title = title.ifBlank { cat },
+                                            type = type,
+                                            category = cat
+                                        )
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isSelected) chipAccent else neutralBg,
+                                        shadowElevation = if (isSelected) 6.dp else 1.dp,
+                                        border = if (isSelected) {
+                                            BorderStroke(2.5.dp, Color.White.copy(alpha = 0.92f))
+                                        } else {
+                                            BorderStroke(1.2.dp, chipAccent.copy(alpha = 0.38f))
+                                        },
+                                        modifier = Modifier
+                                            .size(60.dp)
+                                            .clip(CircleShape)
+                                            .semantics { contentDescription = cat }
+                                            .categoryWheelLongPressGesture(
+                                                transaction = nodeTx,
+                                                availableCategories = activeCategories,
+                                                onTap = { applyCategorySelection(cat) }
+                                            )
+                                            .testTag("receipt_category_chip_$catChipTag")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            orderedEditCategories.forEach { cat ->
-                                                renderCategoryNode(cat)
-                                            }
+                                            CategoryBadgeGlyph(
+                                                category = cat,
+                                                tint = if (isSelected) Color.White else chipAccent,
+                                                iconSize = if (isSelected) 28.dp else 25.dp,
+                                                customEmoji = chipEmoji,
+                                                contentDescription = null
+                                            )
                                         }
-                                    } else {
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            activeCategories.forEach { cat ->
-                                                renderCategoryNode(cat)
-                                            }
+                                    }
+                                }
+
+                                if (activeCategories.isNotEmpty()) {
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag(divisionTag),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        activeCategories.forEach { cat ->
+                                            renderCategoryNode(cat)
                                         }
                                     }
                                 }
@@ -1722,15 +1988,12 @@ private fun InteractiveReceiptSheet(
                                         renderPaymentAccountDateBlock()
                                     }
 
-                                    OutlinedTextField(
-                                        value = tagsInput,
-                                        onValueChange = { tagsInput = it.take(120) },
-                                        label = { Text("#Tags") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("add_tx_tags_input")
+                                    SpaceSeparatedTagButtonsField(
+                                        tags = selectedTags,
+                                        draftInput = tagDraftInput,
+                                        onTagsChange = { selectedTags = it },
+                                        onDraftChange = { tagDraftInput = it },
+                                        modifier = Modifier.fillMaxWidth()
                                     )
 
                                     OutlinedTextField(
@@ -1863,15 +2126,12 @@ private fun InteractiveReceiptSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    OutlinedTextField(
-                                        value = tagsInput,
-                                        onValueChange = { tagsInput = it.take(120) },
-                                        label = { Text("#Tags") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("add_tx_tags_input")
+                                    SpaceSeparatedTagButtonsField(
+                                        tags = selectedTags,
+                                        draftInput = tagDraftInput,
+                                        onTagsChange = { selectedTags = it },
+                                        onDraftChange = { tagDraftInput = it },
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                     OutlinedTextField(
                                         value = notes,
@@ -1915,6 +2175,8 @@ private fun InteractiveReceiptSheet(
                     }
                 }
             }
+        }
+        }
         }
     }
 
@@ -3553,6 +3815,11 @@ fun AddAccountDialog(
     var spendLimitText by remember { mutableStateOf("") }
     var billingCycleDayText by remember { mutableStateOf("1") }
     var attemptedSave by remember { mutableStateOf(false) }
+    val addAccContext = LocalContext.current
+    var showAdvancedCardTargets by remember { mutableStateOf(false) }
+    var pendingCardRules by remember { mutableStateOf<List<com.example.data.model.CreditCardSpendRule>>(emptyList()) }
+    var showPendingRuleDialog by remember { mutableStateOf(false) }
+    var editingPendingRule by remember { mutableStateOf<com.example.data.model.CreditCardSpendRule?>(null) }
 
     val selectedLinkedBank = remember(bankAccounts, selectedLinkedBankId) {
         bankAccounts.firstOrNull { it.id == selectedLinkedBankId } ?: bankAccounts.firstOrNull()
@@ -3902,6 +4169,147 @@ fun AddAccountDialog(
                                 },
                                 tagPrefix = "billing_cycle_calendar"
                             )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy))
+                                    .testTag("add_account_advanced_targets_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                performHaptic()
+                                                showAdvancedCardTargets = !showAdvancedCardTargets
+                                            }
+                                            .testTag("add_account_advanced_targets_toggle"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Tune,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Advanced Settings (${pendingCardRules.size})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "Recurring yearly spend target & custom limits",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = if (showAdvancedCardTargets) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = if (showAdvancedCardTargets) "Collapse" else "Expand",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = showAdvancedCardTargets) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            pendingCardRules.forEach { rule ->
+                                                val preview = com.example.ui.viewmodel.CreditCardRulePeriodUtils.resolveWindow(rule)
+                                                val ruleTitle = rule.label.ifBlank {
+                                                    com.example.ui.viewmodel.CreditCardRulePeriodUtils.defaultRuleLabel(
+                                                        kind = rule.kind,
+                                                        period = rule.period,
+                                                        quarter = rule.quarter,
+                                                        startMonth = rule.startMonth
+                                                    )
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "$ruleTitle · ${formatCurrency(rule.amount, currencySymbol)}",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${rule.kind.label} • ${preview.periodLabel}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                pendingCardRules = pendingCardRules.filterNot { it.id == rule.id }
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.DeleteOutline,
+                                                                contentDescription = "Remove Rule",
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    performHaptic()
+                                                    editingPendingRule = null
+                                                    showPendingRuleDialog = true
+                                                },
+                                                shape = RoundedCornerShape(50),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("add_account_add_cc_rule_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Add Spend Target / Extra Limit")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -3968,6 +4376,29 @@ fun AddAccountDialog(
                                     } else {
                                         1
                                     }
+                                    if (accountType == "CREDIT_CARD" && pendingCardRules.isNotEmpty()) {
+                                        val expectedDocKey = "${cleanBank}_${accountType}_${lastFour}"
+                                            .lowercase()
+                                            .replace(Regex("[^a-z0-9]+"), "_")
+                                            .trim('_')
+                                            .take(64)
+                                        pendingCardRules.forEach { rule ->
+                                            LocalAccountSessionManager.upsertCreditCardSpendRule(
+                                                context = addAccContext,
+                                                rule = rule.copy(
+                                                    accountId = expectedDocKey,
+                                                    accountName = displayName
+                                                )
+                                            )
+                                        }
+                                        val curFlags = LocalAccountSessionManager.expertFeatureFlags.value
+                                        if (!curFlags.expertModeEnabled) {
+                                            LocalAccountSessionManager.updateExpertFeatureFlags(
+                                                context = addAccContext,
+                                                newSettings = curFlags.copy(expertModeEnabled = true)
+                                            )
+                                        }
+                                    }
                                     when {
                                         onSaveWithBillingCycle != null -> {
                                             onSaveWithBillingCycle(
@@ -4026,6 +4457,36 @@ fun AddAccountDialog(
             }
         }
     }
+
+    if (showPendingRuleDialog) {
+        val draftCardName = bankName.trim().ifBlank { "New Credit Card" }.let { b ->
+            val suf = if (lastFour.isNotBlank()) " ••$lastFour" else ""
+            "$b Credit Card$suf"
+        }
+        val draftAccount = FinancialAccount(
+            id = "draft_card",
+            name = draftCardName,
+            bankName = bankName.trim(),
+            accountType = "CREDIT_CARD",
+            lastFourDigits = lastFour
+        )
+        com.example.ui.components.AddEditCreditCardRuleDialog(
+            currencySymbol = currencySymbol,
+            creditCardAccounts = listOf(draftAccount),
+            lockedAccount = draftAccount,
+            editingRule = editingPendingRule,
+            onDismiss = {
+                showPendingRuleDialog = false
+                editingPendingRule = null
+            },
+            onSave = { rule ->
+                val withId = rule.copy(id = rule.id.ifBlank { "pending_${System.currentTimeMillis()}" })
+                pendingCardRules = pendingCardRules.filterNot { it.id == withId.id } + withId
+                showPendingRuleDialog = false
+                editingPendingRule = null
+            }
+        )
+    }
 }
 
 /**
@@ -4048,7 +4509,14 @@ fun FirstTimeSmsSyncScreen(
     permissionWarningMessage: String? = null,
     onOpenAppSettingsClick: () -> Unit = {},
     isFromSettings: Boolean = false,
-    onSyncAnotherPeriodClick: (() -> Unit)? = null
+    onSyncAnotherPeriodClick: (() -> Unit)? = null,
+    activeHousehold: Household? = null,
+    pendingEmailInvites: List<Household> = emptyList(),
+    familyErrorMessage: String? = null,
+    onJoinFamilyByCode: ((String) -> Unit)? = null,
+    onCreateFamily: ((name: String, monthlyLimit: Double) -> Unit)? = null,
+    onAcceptEmailInvite: ((Household) -> Unit)? = null,
+    onLeaveFamily: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val dimens = LocalAppDimens.current
@@ -4057,6 +4525,14 @@ fun FirstTimeSmsSyncScreen(
     val hasStartedOrFinished = syncState.isSyncing || syncState.isCompleted
     var topControlsHeightPx by remember { mutableIntStateOf(0) }
     var showCustomRangePicker by remember { mutableStateOf(false) }
+    var showFamilyQrScanner by remember { mutableStateOf(false) }
+    var showFamilyInviteQr by remember { mutableStateOf(false) }
+    var autoOpenQrAfterCreate by remember { mutableStateOf(false) }
+    var showLeaveFamilyConfirm by remember { mutableStateOf(false) }
+    var onboardingJoinCodeInput by remember { mutableStateOf("") }
+    var onboardingCreateMode by remember { mutableStateOf(false) }
+    var onboardingNewFamilyName by remember { mutableStateOf("Our Family Home") }
+    var onboardingNewFamilyLimit by remember { mutableStateOf("") }
     var backPressBlockedWarning by remember { mutableStateOf(false) }
     val initialIgnoringBatteryOpt = remember(context) {
         runCatching {
@@ -4085,6 +4561,69 @@ fun FirstTimeSmsSyncScreen(
             onApplyRange = { startMillis, endMillis ->
                 onSelectCustomDateRange(startMillis, endMillis)
                 showCustomRangePicker = false
+            }
+        )
+    }
+
+    if (showFamilyQrScanner && onJoinFamilyByCode != null) {
+        FamilyQrScannerDialog(
+            onCodeScanned = { scannedCode ->
+                showFamilyQrScanner = false
+                onboardingJoinCodeInput = scannedCode
+                onJoinFamilyByCode(scannedCode)
+            },
+            onDismiss = { showFamilyQrScanner = false }
+        )
+    }
+
+    LaunchedEffect(activeHousehold?.id, autoOpenQrAfterCreate) {
+        if (autoOpenQrAfterCreate && activeHousehold != null) {
+            showFamilyInviteQr = true
+            autoOpenQrAfterCreate = false
+        }
+    }
+
+    if (showFamilyInviteQr && activeHousehold != null) {
+        FamilyInviteQrDialog(
+            household = activeHousehold,
+            onDismiss = { showFamilyInviteQr = false }
+        )
+    }
+
+    if (showLeaveFamilyConfirm && activeHousehold != null && onLeaveFamily != null) {
+        val isSoleMember = activeHousehold.memberUids.size <= 1
+        AlertDialog(
+            onDismissRequest = { showLeaveFamilyConfirm = false },
+            title = { Text(if (isSoleMember) "Leave & Delete Family?" else "Leave Family?") },
+            text = {
+                Text(
+                    if (isSoleMember) {
+                        "You are the only member in '${activeHousehold.name}'. Leaving will delete this family group so you can join another or stay personal."
+                    } else {
+                        "Leave '${activeHousehold.name}'? Your SMS sync will stay in your personal ledger until you join or create a family."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        performHaptic()
+                        showLeaveFamilyConfirm = false
+                        onLeaveFamily()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("onboarding_confirm_leave_family_button")
+                ) {
+                    Text(if (isSoleMember) "Leave & Delete" else "Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveFamilyConfirm = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -4236,6 +4775,335 @@ fun FirstTimeSmsSyncScreen(
                         }
                     }
 
+                    if (!hasStartedOrFinished && !isFromSettings && onJoinFamilyByCode != null) {
+                        ReceiptTicketCard(
+                            containerColor = if (activeHousehold != null) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(dimens.cardPadding)
+                                    .testTag("onboarding_family_setup_card"),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (activeHousehold != null) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("onboarding_family_connected_card"),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            SquircleIconBadge(
+                                                icon = Icons.Default.Verified,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                size = 42.dp,
+                                                iconSize = 22.dp
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Connected to ${activeHousehold.name}",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val memberCount = activeHousehold.memberUids.size.coerceAtLeast(1)
+                                                Text(
+                                                    text = "$memberCount member${if (memberCount == 1) "" else "s"} · Code ${activeHousehold.joinCode} · Synced SMS goes straight to your Family Budget.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    performHaptic()
+                                                    showFamilyInviteQr = true
+                                                },
+                                                shape = RoundedCornerShape(50),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp)
+                                                    .testTag("onboarding_show_family_qr_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.QrCode2,
+                                                    contentDescription = "Show Family QR",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Show Family QR", fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (onLeaveFamily != null) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        showLeaveFamilyConfirm = true
+                                                    },
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        contentColor = MaterialTheme.colorScheme.error
+                                                    ),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                                    modifier = Modifier
+                                                        .height(44.dp)
+                                                        .testTag("onboarding_leave_family_button")
+                                                ) {
+                                                    Text("Leave")
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        SquircleIconBadge(
+                                            icon = Icons.Default.Groups,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            size = 42.dp,
+                                            iconSize = 22.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Step 1 · Family Budget (Optional)",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "Scan an existing Family QR or create one now so synced SMS counts toward your shared family budget from the start.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    if (pendingEmailInvites.isNotEmpty() && onAcceptEmailInvite != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Pending Family Invite",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                                )
+                                                pendingEmailInvites.forEach { invite ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = invite.name,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Button(
+                                                            onClick = {
+                                                                performHaptic()
+                                                                onAcceptEmailInvite(invite)
+                                                            },
+                                                            shape = RoundedCornerShape(50),
+                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Text("Accept")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (onCreateFamily != null) {
+                                        SingleChoiceSegmentedButtonRow(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("onboarding_family_mode_switcher")
+                                        ) {
+                                            val modeOptions = listOf(
+                                                false to "Scan / Join QR",
+                                                true to "Create Family QR"
+                                            )
+                                            modeOptions.forEachIndexed { idx, (createMode, label) ->
+                                                val selected = onboardingCreateMode == createMode
+                                                SegmentedButton(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        performHaptic()
+                                                        onboardingCreateMode = createMode
+                                                    },
+                                                    shape = SegmentedButtonDefaults.itemShape(
+                                                        index = idx,
+                                                        count = modeOptions.size
+                                                    ),
+                                                    icon = {
+                                                        SegmentedButtonDefaults.Icon(active = selected) {
+                                                            Icon(
+                                                                imageVector = if (createMode) Icons.Default.QrCode2 else Icons.Default.QrCodeScanner,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(SegmentedButtonDefaults.IconSize)
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag(
+                                                        if (createMode) "onboarding_mode_create_tab" else "onboarding_mode_join_tab"
+                                                    )
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (!onboardingCreateMode || onCreateFamily == null) {
+                                        Button(
+                                            onClick = {
+                                                performHaptic()
+                                                showFamilyQrScanner = true
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("onboarding_scan_family_qr_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCodeScanner,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Scan Family QR Code", fontWeight = FontWeight.Bold)
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = onboardingJoinCodeInput,
+                                                onValueChange = {
+                                                    onboardingJoinCodeInput = it.filter { ch -> ch.isLetterOrDigit() }
+                                                        .uppercase()
+                                                        .take(6)
+                                                },
+                                                label = { Text("Or 6-Char Invite Code") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("onboarding_join_code_input")
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    performHaptic()
+                                                    onJoinFamilyByCode(onboardingJoinCodeInput.trim())
+                                                },
+                                                enabled = onboardingJoinCodeInput.trim().length == 6,
+                                                shape = RoundedCornerShape(50),
+                                                modifier = Modifier
+                                                    .height(50.dp)
+                                                    .testTag("onboarding_join_code_button")
+                                            ) {
+                                                Text("Join")
+                                            }
+                                        }
+                                    } else {
+                                        OutlinedTextField(
+                                            value = onboardingNewFamilyName,
+                                            onValueChange = { onboardingNewFamilyName = it.take(60) },
+                                            label = { Text("Family Name") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("onboarding_create_family_name_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = onboardingNewFamilyLimit,
+                                            onValueChange = { onboardingNewFamilyLimit = sanitizeDecimalInput(it) },
+                                            label = { Text("Monthly Family Budget ($currencySymbol)") },
+                                            placeholder = { Text("Optional") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("onboarding_create_family_limit_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val trimmed = onboardingNewFamilyName.trim()
+                                                if (trimmed.length >= 2) {
+                                                    performHaptic()
+                                                    val limit = onboardingNewFamilyLimit.trim().toDoubleOrNull() ?: 0.0
+                                                    autoOpenQrAfterCreate = true
+                                                    onCreateFamily(trimmed, limit)
+                                                }
+                                            },
+                                            enabled = onboardingNewFamilyName.trim().length >= 2,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("onboarding_create_family_submit_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCode2,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Create Family & Generate QR", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
+                                    if (!familyErrorMessage.isNullOrBlank()) {
+                                        Text(
+                                            text = familyErrorMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (!hasStartedOrFinished) {
                         ReceiptTicketCard(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -4249,7 +5117,11 @@ fun FirstTimeSmsSyncScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "On-Device Thermal Receipt Indexing",
+                                    text = if (!isFromSettings && onJoinFamilyByCode != null) {
+                                        "Step 2 · On-Device Thermal Receipt Indexing"
+                                    } else {
+                                        "On-Device Thermal Receipt Indexing"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center
@@ -4261,20 +5133,144 @@ fun FirstTimeSmsSyncScreen(
                                     textAlign = TextAlign.Center
                                 )
 
-                                ReceiptDashedDividerLine()
+                                if (!isFromSettings) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sms_sync_period_selector"),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val isAllSelected = selectedPeriodOption != SmsSyncPeriodOption.CUSTOM
+                                            val isCustomSelected = selectedPeriodOption == SmsSyncPeriodOption.CUSTOM
 
-                                // Material 3 Expressive SMS Fetch Period Slider
-                                SmsSyncPeriodExpressiveSlider(
-                                    selectedPeriod = selectedPeriodOption,
-                                    customRange = customDateRange,
-                                    onSelectPeriod = onSelectPeriodOption,
-                                    onOpenCustomRangePicker = { showCustomRangePicker = true },
-                                    onUpdateCustomRange = onSelectCustomDateRange,
-                                    containerTag = "sms_sync_period_selector",
-                                    selectedLabelTag = "sms_sync_selected_period_label",
-                                    sliderTag = "sms_period_slider",
-                                    chipTagPrefix = "sms_period_chip"
-                                )
+                                            if (isAllSelected) {
+                                                Button(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
+                                                    },
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("sms_period_chip_all_time")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DoneAll,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("All", fontWeight = FontWeight.Bold)
+                                                }
+                                            } else {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
+                                                    },
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("sms_period_chip_all_time")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.DoneAll,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("All", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+
+                                            if (isCustomSelected) {
+                                                Button(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        showCustomRangePicker = true
+                                                    },
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("sms_period_chip_custom")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.CalendarMonth,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Custom", fontWeight = FontWeight.Bold)
+                                                }
+                                            } else {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        showCustomRangePicker = true
+                                                    },
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("sms_period_chip_custom")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.CalendarMonth,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Custom", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+
+                                        if (selectedPeriodOption == SmsSyncPeriodOption.CUSTOM && customDateRange != null) {
+                                            Surface(
+                                                onClick = {
+                                                    performHaptic()
+                                                    showCustomRangePicker = true
+                                                },
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterHorizontally)
+                                                    .testTag("sms_sync_selected_period_label")
+                                            ) {
+                                                Text(
+                                                    text = selectedPeriodOption.formatRangeSummary(customDateRange),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = ReceiptMonoFontFamily),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    ReceiptDashedDividerLine()
+
+                                    // Material 3 Expressive SMS Fetch Period Slider (Settings Resync)
+                                    SmsSyncPeriodExpressiveSlider(
+                                        selectedPeriod = selectedPeriodOption,
+                                        customRange = customDateRange,
+                                        onSelectPeriod = onSelectPeriodOption,
+                                        onOpenCustomRangePicker = { showCustomRangePicker = true },
+                                        onUpdateCustomRange = onSelectCustomDateRange,
+                                        containerTag = "sms_sync_period_selector",
+                                        selectedLabelTag = "sms_sync_selected_period_label",
+                                        sliderTag = "sms_period_slider",
+                                        chipTagPrefix = "sms_period_chip"
+                                    )
+                                }
                             }
                         }
                     }

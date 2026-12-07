@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -50,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -72,6 +74,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,16 +83,22 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.AccountSectionType
+import com.example.data.model.CreditCardSpendRule
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
+import com.example.ui.components.AddEditCreditCardRuleDialog
 import com.example.ui.components.BillingCycleCalendarDialog
 import com.example.ui.components.BillingCycleCalendarGrid
 import com.example.ui.components.CircularTonalIconButton
+import com.example.ui.components.CreditCardAdvancedRulesCard
 import com.example.ui.components.ExpenseTransactionItemCard
 import com.example.ui.components.LiquidTankCardOverlay
 import com.example.ui.components.PerforatedSectionHeader
+import com.example.ui.components.SquircleIconBadge
 import com.example.ui.components.TransactionSortSelectorButton
 import com.example.ui.components.formatCompactCurrency
 import com.example.ui.components.formatCurrency
@@ -166,9 +175,13 @@ fun AccountDetailScreen(
     var selectedTypeFilter by rememberSaveable(account.id) { mutableStateOf("All") }
     var selectedSortOrder by rememberSaveable(account.id) { mutableStateOf("NEWEST") }
 
+    val context = LocalContext.current
+    val expertFeatureFlags by LocalAccountSessionManager.expertFeatureFlags.collectAsStateWithLifecycle()
     var showCycleCalendarDialog by remember { mutableStateOf(false) }
     var showLimitEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showAddEditCcRuleDialog by remember { mutableStateOf(false) }
+    var editingCcRule by remember { mutableStateOf<CreditCardSpendRule?>(null) }
 
     val historyTransactions = remember(summary.allTransactions, summary.transactions) {
         (if (summary.allTransactions.isNotEmpty()) summary.allTransactions else summary.transactions)
@@ -907,6 +920,92 @@ fun AccountDetailScreen(
             }
         }
 
+        // 3B. Advanced Settings: Credit Card Spend Targets & Additional Limits
+        if (isCreditCard) {
+            item(key = "cc_advanced_targets_section") {
+                Box(modifier = Modifier.padding(horizontal = dimens.horizontalPadding)) {
+                    if (expertFeatureFlags.expertModeEnabled || summary.creditCardRulesProgress.isNotEmpty()) {
+                        CreditCardAdvancedRulesCard(
+                            title = "Spend Targets & Extra Limits",
+                            subtitle = "Advanced · Recurring annual milestones & custom period limits",
+                            rulesProgress = summary.creditCardRulesProgress,
+                            currencySymbol = currencySymbol,
+                            showCardNameOnItems = false,
+                            onAddRuleClick = {
+                                editingCcRule = null
+                                showAddEditCcRuleDialog = true
+                            },
+                            onEditRule = { rule ->
+                                editingCcRule = rule
+                                showAddEditCcRuleDialog = true
+                            },
+                            onDeleteRule = { rule ->
+                                LocalAccountSessionManager.deleteCreditCardSpendRule(context, rule.id)
+                            }
+                        )
+                    } else {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_detail_advanced_unlock_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    SquircleIconBadge(
+                                        icon = Icons.Default.Tune,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentDescription = "Advanced Card Targets"
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Advanced: Card Spend Targets",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Add recurring yearly spend target & custom period limits",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        performHaptic()
+                                        LocalAccountSessionManager.updateExpertFeatureFlags(
+                                            context = context,
+                                            newSettings = expertFeatureFlags.copy(expertModeEnabled = true)
+                                        )
+                                        editingCcRule = null
+                                        showAddEditCcRuleDialog = true
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.testTag("account_detail_enable_advanced_targets_button")
+                                ) {
+                                    Text("Enable")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Filter Chips + Transactions List Header
         item {
             Column(
@@ -1150,6 +1249,32 @@ fun AccountDetailScreen(
                             referenceMillis = referenceMillis,
                             tagPrefix = "limit_dialog_billing_cycle_calendar"
                         )
+                        OutlinedButton(
+                            onClick = {
+                                performHaptic()
+                                if (!expertFeatureFlags.expertModeEnabled) {
+                                    LocalAccountSessionManager.updateExpertFeatureFlags(
+                                        context = context,
+                                        newSettings = expertFeatureFlags.copy(expertModeEnabled = true)
+                                    )
+                                }
+                                showLimitEditDialog = false
+                                editingCcRule = null
+                                showAddEditCcRuleDialog = true
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("limit_dialog_open_advanced_targets_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Advanced: Spend Targets & Extra Limits")
+                        }
                     }
                 }
             },
@@ -1200,6 +1325,24 @@ fun AccountDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddEditCcRuleDialog) {
+        AddEditCreditCardRuleDialog(
+            currencySymbol = currencySymbol,
+            creditCardAccounts = listOf(account),
+            lockedAccount = account,
+            editingRule = editingCcRule,
+            onDismiss = {
+                showAddEditCcRuleDialog = false
+                editingCcRule = null
+            },
+            onSave = { savedRule ->
+                LocalAccountSessionManager.upsertCreditCardSpendRule(context, savedRule)
+                showAddEditCcRuleDialog = false
+                editingCcRule = null
             }
         )
     }

@@ -91,6 +91,7 @@ import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FinancialAccount
 import com.example.ui.components.BillingCycleCalendarGrid
 import com.example.ui.components.CircularTonalIconButton
+import com.example.ui.components.CompactCreditCardRulesStrip
 import com.example.ui.components.CustomDateRangePickerModal
 import com.example.ui.components.LiquidTankCardOverlay
 import com.example.ui.components.PerforatedSectionHeader
@@ -1318,6 +1319,14 @@ private fun AccountCardWithTransactions(
                         maxLines = 1
                     )
                 }
+            }
+
+            if (summary.creditCardRulesProgress.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                CompactCreditCardRulesStrip(
+                    rulesProgress = summary.creditCardRulesProgress,
+                    currencySymbol = currency
+                )
             }
 
             // Compact Click-Through Footer (no transactions displayed on Accounts list)

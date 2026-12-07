@@ -6,6 +6,9 @@ import android.os.Build
 import com.example.data.model.BillReminder
 import com.example.data.model.CategoryBudget
 import com.example.data.model.CrashlyticsSettings
+import com.example.data.model.CreditCardRuleKind
+import com.example.data.model.CreditCardRulePeriod
+import com.example.data.model.CreditCardSpendRule
 import com.example.data.model.ExpertFeatureFlagsSettings
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FcmPushSettings
@@ -66,6 +69,7 @@ object LocalAccountSessionManager {
     private const val KEY_BILL_REMINDERS = "bill_reminders_json"
     private const val KEY_LEARNED_MERCHANT_RULES = "learned_merchant_rules_json"
     private const val KEY_AUTO_LEARNING_SETTINGS = "auto_learning_settings_json"
+    private const val KEY_CREDIT_CARD_SPEND_RULES = "credit_card_spend_rules_json"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -160,6 +164,9 @@ object LocalAccountSessionManager {
     private val _autoLearningSettings = MutableStateFlow(AutoLearningSettings())
     val autoLearningSettings: StateFlow<AutoLearningSettings> = _autoLearningSettings.asStateFlow()
 
+    private val _creditCardSpendRules = MutableStateFlow<List<CreditCardSpendRule>>(emptyList())
+    val creditCardSpendRules: StateFlow<List<CreditCardSpendRule>> = _creditCardSpendRules.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
 
@@ -199,6 +206,7 @@ object LocalAccountSessionManager {
             _billReminders.value = decodeBillReminders(prefs.getString(KEY_BILL_REMINDERS, null))
             _learnedMerchantRules.value = decodeLearnedMerchantRules(prefs.getString(KEY_LEARNED_MERCHANT_RULES, null))
             _autoLearningSettings.value = decodeAutoLearningSettings(prefs.getString(KEY_AUTO_LEARNING_SETTINGS, null))
+            _creditCardSpendRules.value = decodeCreditCardSpendRules(prefs.getString(KEY_CREDIT_CARD_SPEND_RULES, null))
             initialized = true
 
             // Auto-upgrade any already signed-in built-in mock user session so Mock Family data appears immediately
@@ -624,6 +632,105 @@ object LocalAccountSessionManager {
                             category = o.optString("category", "Bills & Utilities"),
                             accountName = o.optString("accountName", ""),
                             isPaidCurrentCycle = o.optBoolean("isPaidCurrentCycle", false)
+                        )
+                    )
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun upsertCreditCardSpendRule(context: Context?, rule: CreditCardSpendRule): CreditCardSpendRule? {
+        if (context != null) ensureInitialized(context)
+        if (rule.amount <= 0.0) return null
+        val id = rule.id.ifBlank { "ccrule_${UUID.randomUUID().toString().take(10)}" }
+        val normalized = rule.copy(
+            id = id,
+            accountId = rule.accountId.trim().take(128),
+            accountName = rule.accountName.trim().take(100),
+            label = rule.label.trim().take(80),
+            amount = rule.amount.coerceAtLeast(0.0),
+            startYear = rule.startYear.coerceIn(2000, 2100),
+            startMonth = rule.startMonth.coerceIn(0, 12),
+            startDay = rule.startDay.coerceIn(1, 31),
+            quarter = rule.quarter.coerceIn(0, 4),
+            durationMonths = rule.durationMonths.coerceIn(1, 24)
+        )
+        val updated = (_creditCardSpendRules.value.filterNot { it.id == id } + normalized)
+        _creditCardSpendRules.value = updated
+        if (context != null) saveCreditCardSpendRules(context, updated)
+        return normalized
+    }
+
+    fun deleteCreditCardSpendRule(context: Context?, ruleId: String) {
+        if (context != null) ensureInitialized(context)
+        val updated = _creditCardSpendRules.value.filterNot { it.id == ruleId }
+        _creditCardSpendRules.value = updated
+        if (context != null) saveCreditCardSpendRules(context, updated)
+    }
+
+    fun toggleCreditCardSpendRuleEnabled(context: Context?, ruleId: String, enabled: Boolean) {
+        if (context != null) ensureInitialized(context)
+        val updated = _creditCardSpendRules.value.map { r ->
+            if (r.id == ruleId) r.copy(isEnabled = enabled) else r
+        }
+        _creditCardSpendRules.value = updated
+        if (context != null) saveCreditCardSpendRules(context, updated)
+    }
+
+    private fun saveCreditCardSpendRules(context: Context, items: List<CreditCardSpendRule>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("accountId", item.accountId)
+                    put("accountName", item.accountName)
+                    put("label", item.label)
+                    put("kind", item.kind.name)
+                    put("amount", item.amount)
+                    put("period", item.period.name)
+                    put("startYear", item.startYear)
+                    put("startMonth", item.startMonth)
+                    put("startDay", item.startDay)
+                    put("quarter", item.quarter)
+                    put("durationMonths", item.durationMonths)
+                    put("customStartMillis", item.customStartMillis)
+                    put("customEndMillis", item.customEndMillis)
+                    put("recurringYearly", item.recurringYearly)
+                    put("isEnabled", item.isEnabled)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_CREDIT_CARD_SPEND_RULES, arr.toString()).apply()
+    }
+
+    private fun decodeCreditCardSpendRules(raw: String?): List<CreditCardSpendRule> = runCatching {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = JSONArray(raw)
+        val fallbackYear = Calendar.getInstance().get(Calendar.YEAR)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val amt = o.optDouble("amount", 0.0)
+                if (amt > 0.0) {
+                    add(
+                        CreditCardSpendRule(
+                            id = o.optString("id", "ccrule_$i"),
+                            accountId = o.optString("accountId", ""),
+                            accountName = o.optString("accountName", ""),
+                            label = o.optString("label", ""),
+                            kind = CreditCardRuleKind.fromRaw(o.optString("kind", "SPEND_TARGET")),
+                            amount = amt,
+                            period = CreditCardRulePeriod.fromRaw(o.optString("period", "YEARLY")),
+                            startYear = o.optInt("startYear", fallbackYear).coerceIn(2000, 2100),
+                            startMonth = o.optInt("startMonth", 1).coerceIn(0, 12),
+                            startDay = o.optInt("startDay", 1).coerceIn(1, 31),
+                            quarter = o.optInt("quarter", 0).coerceIn(0, 4),
+                            durationMonths = o.optInt("durationMonths", 12).coerceIn(1, 24),
+                            customStartMillis = o.optLong("customStartMillis", 0L),
+                            customEndMillis = o.optLong("customEndMillis", 0L),
+                            recurringYearly = o.optBoolean("recurringYearly", true),
+                            isEnabled = o.optBoolean("isEnabled", true)
                         )
                     )
                 }
@@ -2737,6 +2844,70 @@ object LocalAccountDataStore {
         )
         householdsFlow.value = hMap
         saveHouseholds(hMap)
+    }
+
+    fun clearActiveHouseholdId(uid: String) {
+        val pMap = profilesFlow.value.toMutableMap()
+        val prof = pMap[uid] ?: return
+        if (prof.activeHouseholdId.isNotEmpty()) {
+            pMap[uid] = prof.copy(activeHouseholdId = "", updatedAt = Timestamp.now())
+            profilesFlow.value = pMap
+            saveProfiles(pMap)
+        }
+    }
+
+    fun leaveHousehold(uid: String, householdId: String) {
+        val hMap = householdsFlow.value.toMutableMap()
+        val current = hMap[householdId]
+        if (current != null) {
+            val remaining = current.memberUids.filter { it.isNotBlank() && it != uid }
+            if (remaining.isEmpty()) {
+                hMap.remove(householdId)
+            } else {
+                val newOwner = if (current.ownerUid == uid) remaining.first() else current.ownerUid
+                val removedEmail = current.memberEmails[uid].orEmpty()
+                hMap[householdId] = current.copy(
+                    ownerUid = newOwner,
+                    memberUids = remaining,
+                    memberNames = current.memberNames.filterKeys { it != uid },
+                    memberEmails = current.memberEmails.filterKeys { it != uid },
+                    invitedEmails = if (removedEmail.isNotBlank()) {
+                        current.invitedEmails.filterNot { it.equals(removedEmail, ignoreCase = true) }
+                    } else {
+                        current.invitedEmails
+                    },
+                    updatedAt = Timestamp.now()
+                )
+            }
+            householdsFlow.value = hMap
+            saveHouseholds(hMap)
+        }
+        clearActiveHouseholdId(uid)
+    }
+
+    fun removeMemberFromHousehold(requesterUid: String, householdId: String, targetUid: String) {
+        val hMap = householdsFlow.value.toMutableMap()
+        val current = hMap[householdId] ?: throw IllegalArgumentException("Household no longer exists.")
+        require(current.ownerUid == requesterUid) { "Only the family owner can remove members." }
+        require(targetUid != requesterUid) { "Use Leave Family to remove yourself." }
+        require(targetUid in current.memberUids) { "Member is not part of this family." }
+
+        val remaining = current.memberUids.filter { it.isNotBlank() && it != targetUid }
+        val removedEmail = current.memberEmails[targetUid].orEmpty()
+        hMap[householdId] = current.copy(
+            memberUids = remaining,
+            memberNames = current.memberNames.filterKeys { it != targetUid },
+            memberEmails = current.memberEmails.filterKeys { it != targetUid },
+            invitedEmails = if (removedEmail.isNotBlank()) {
+                current.invitedEmails.filterNot { it.equals(removedEmail, ignoreCase = true) }
+            } else {
+                current.invitedEmails
+            },
+            updatedAt = Timestamp.now()
+        )
+        householdsFlow.value = hMap
+        saveHouseholds(hMap)
+        clearActiveHouseholdId(targetUid)
     }
 
     fun addExpense(

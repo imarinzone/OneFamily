@@ -791,7 +791,14 @@ fun OneFamilyMainShell(
                     { viewModel.resetSmsSyncProgress() }
                 } else {
                     null
-                }
+                },
+                activeHousehold = uiState.household,
+                pendingEmailInvites = uiState.pendingEmailInvites,
+                familyErrorMessage = uiState.errorMessage,
+                onJoinFamilyByCode = { code -> viewModel.joinHouseholdWithCode(code) },
+                onCreateFamily = { name, limit -> viewModel.createFamilyHousehold(name, limit) },
+                onAcceptEmailInvite = { invite -> viewModel.acceptEmailInvitation(invite) },
+                onLeaveFamily = { viewModel.leaveCurrentHousehold() }
             )
         } else {
             CategoryWheelOverlayHost(
@@ -1154,6 +1161,7 @@ fun OneFamilyMainShell(
 
                                     OneFamilyNavTab.ACCOUNT -> HouseholdTabScreen(
                                         uiState = uiState,
+                                        currentUserId = currentUserId,
                                         currentUserName = currentUserName,
                                         currentUserEmail = currentUserEmail,
                                         onUpdateUserName = { newName ->
@@ -1213,6 +1221,12 @@ fun OneFamilyMainShell(
                                         },
                                         onAcceptEmailInvite = { household ->
                                             viewModel.acceptEmailInvitation(household)
+                                        },
+                                        onLeaveHousehold = {
+                                            viewModel.leaveCurrentHousehold()
+                                        },
+                                        onRemoveMember = { memberUid ->
+                                            viewModel.removeFamilyMember(memberUid)
                                         },
                                         onOpenSpendReport = { period ->
                                             viewModel.applySpendReportFilter(period)

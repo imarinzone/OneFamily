@@ -4,6 +4,7 @@ import com.ritesh.parser.core.CompiledPatterns
 import com.ritesh.parser.core.ParsedBalanceUpdate
 import com.ritesh.parser.core.ParsedTransaction
 import com.ritesh.parser.core.TransactionType
+import com.ritesh.parser.core.rules.AdditionalTransactionRulesRegistry
 import java.math.BigDecimal
 
 /**
@@ -435,7 +436,9 @@ abstract class BankParser {
             if (strictMatch != null) {
                 return "Filtered as non-transaction / pre-debit / failed alert (matched \"$strictMatch\")"
             }
-            if (!hasCompletedTransactionSignal(lowerMessage)) {
+            if (!hasCompletedTransactionSignal(lowerMessage) &&
+                !AdditionalTransactionRulesRegistry.matchesAnyBody(message)
+            ) {
                 val softMatch = SOFT_NON_TXN_PHRASES.firstOrNull { lowerMessage.contains(it) }
                 if (softMatch != null) {
                     return "Filtered as bill reminder / mandate / statement notice (matched \"$softMatch\")"

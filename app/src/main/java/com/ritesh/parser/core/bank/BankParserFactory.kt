@@ -4,6 +4,7 @@ import com.ritesh.parser.core.CompiledPatterns
 import com.ritesh.parser.core.ParsedBalanceUpdate
 import com.ritesh.parser.core.ParsedTransaction
 import com.ritesh.parser.core.TransactionType
+import com.ritesh.parser.core.rules.AdditionalTransactionRulesRegistry
 
 data class BankParserDiagnostic(
     val normalizedSender: String,
@@ -177,6 +178,15 @@ object BankParserFactory {
         if (BankParser.isMandateOrBillReminderOrNonTransaction(smsBody)) {
             return null
         }
+        if (!isLikelyPersonalPhoneNumber(sender)) {
+            val cleanSender = normalizeSender(sender)
+            AdditionalTransactionRulesRegistry.tryParse(
+                smsBody = smsBody,
+                sender = sender,
+                normalizedSender = cleanSender,
+                timestamp = timestamp
+            )?.let { return it.transaction }
+        }
         val parser = getParser(sender, smsBody) ?: return null
         return parser.parse(smsBody, sender, timestamp)
     }
@@ -228,6 +238,24 @@ object BankParserFactory {
                 parsedBalanceUpdate = null,
                 failureReason = rejection
             )
+        }
+
+        if (!isLikelyPersonalPhoneNumber(sender)) {
+            AdditionalTransactionRulesRegistry.tryParse(
+                smsBody = smsBody,
+                sender = sender,
+                normalizedSender = cleanSender,
+                timestamp = timestamp
+            )?.let { ruleMatch ->
+                return BankParserDiagnostic(
+                    normalizedSender = cleanSender,
+                    matchedParserName = "${ruleMatch.transaction.bankName} (${ruleMatch.rule.displayName})",
+                    usedGenericFallback = false,
+                    parsedTransaction = ruleMatch.transaction,
+                    parsedBalanceUpdate = null,
+                    failureReason = null
+                )
+            }
         }
 
         val specificParser = resolveSpecificParser(sender, smsBody)

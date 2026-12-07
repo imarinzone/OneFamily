@@ -559,6 +559,153 @@ class OneFamilyRepository(
         }
     }
 
+    suspend fun clearActiveHouseholdId(): Result<Unit> = runCatching {
+        if (isLocalMode()) {
+            val uid = requireLocalUserId()
+            LocalAccountDataStore.clearActiveHouseholdId(uid)
+            return@runCatching
+        }
+        val uid = requireUserId()
+        val userRef = db.collection("users").document(uid)
+        try {
+            userRef.update(
+                mapOf(
+                    "activeHouseholdId" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, userRef.path)
+            throw e
+        }
+    }
+
+    suspend fun leaveHousehold(household: Household): Result<Unit> = runCatching {
+        if (isLocalMode() || household.id.startsWith("local_")) {
+            val uid = requireLocalUserId()
+            LocalAccountDataStore.leaveHousehold(uid, household.id)
+            return@runCatching
+        }
+        val uid = requireUserId()
+        val householdRef = db.collection("households").document(household.id)
+        val userRef = db.collection("users").document(uid)
+        try {
+            val snap = householdRef.get().await()
+            if (snap.exists()) {
+                val current = snap.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: household
+                if (uid in current.memberUids) {
+                    val remainingMembers = current.memberUids.filter { it.isNotBlank() && it != uid }
+                    if (remainingMembers.isEmpty()) {
+                        if (current.joinCode.isNotBlank() && current.ownerUid == uid) {
+                            runCatching {
+                                db.collection("household_codes").document(current.joinCode).delete().await()
+                            }
+                        }
+                        if (current.ownerUid == uid) {
+                            householdRef.delete().await()
+                        }
+                    } else {
+                        val newOwnerUid = if (current.ownerUid == uid) remainingMembers.first() else current.ownerUid
+                        if (current.ownerUid == uid && current.joinCode.isNotBlank()) {
+                            runCatching {
+                                db.collection("household_codes").document(current.joinCode).update(
+                                    mapOf(
+                                        "ownerUid" to newOwnerUid,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                        val updatedNames = current.memberNames.filterKeys { it != uid }
+                        val updatedEmails = current.memberEmails.filterKeys { it != uid }
+                        val removedEmail = current.memberEmails[uid].orEmpty()
+                        val updatedInvites = if (removedEmail.isNotBlank()) {
+                            current.invitedEmails.filterNot { it.equals(removedEmail, ignoreCase = true) }
+                        } else {
+                            current.invitedEmails
+                        }
+                        householdRef.update(
+                            mapOf(
+                                "ownerUid" to newOwnerUid,
+                                "memberUids" to remainingMembers,
+                                "memberNames" to updatedNames,
+                                "memberEmails" to updatedEmails,
+                                "invitedEmails" to updatedInvites,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            userRef.update(
+                mapOf(
+                    "activeHouseholdId" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, householdRef.path)
+            throw e
+        }
+    }
+
+    suspend fun removeMemberFromHousehold(
+        household: Household,
+        targetUid: String
+    ): Result<Unit> = runCatching {
+        if (isLocalMode() || household.id.startsWith("local_")) {
+            val uid = requireLocalUserId()
+            LocalAccountDataStore.removeMemberFromHousehold(uid, household.id, targetUid)
+            return@runCatching
+        }
+        val uid = requireUserId()
+        val householdRef = db.collection("households").document(household.id)
+        try {
+            val snap = householdRef.get().await()
+            if (!snap.exists()) {
+                throw IllegalArgumentException("Household no longer exists.")
+            }
+            val current = snap.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Could not parse household.")
+
+            require(current.ownerUid == uid) { "Only the family owner can remove members." }
+            require(targetUid != uid) { "Use Leave Family to remove yourself." }
+            require(targetUid in current.memberUids) { "Member is no longer in this family." }
+
+            val remainingMembers = current.memberUids.filter { it.isNotBlank() && it != targetUid }
+            require(remainingMembers.isNotEmpty()) { "At least one member must remain in the family." }
+
+            val updatedNames = current.memberNames.filterKeys { it != targetUid }
+            val updatedEmails = current.memberEmails.filterKeys { it != targetUid }
+            val removedEmail = current.memberEmails[targetUid].orEmpty()
+            val updatedInvites = if (removedEmail.isNotBlank()) {
+                current.invitedEmails.filterNot { it.equals(removedEmail, ignoreCase = true) }
+            } else {
+                current.invitedEmails
+            }
+
+            householdRef.update(
+                mapOf(
+                    "memberUids" to remainingMembers,
+                    "memberNames" to updatedNames,
+                    "memberEmails" to updatedEmails,
+                    "invitedEmails" to updatedInvites,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, householdRef.path)
+            throw e
+        }
+    }
+
     suspend fun updateHouseholdSettings(
         householdId: String,
         name: String,

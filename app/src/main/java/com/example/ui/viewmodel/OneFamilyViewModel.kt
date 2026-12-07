@@ -19,6 +19,8 @@ import com.example.data.model.AccountLimitPeriod
 import com.example.data.model.AccountSectionType
 import com.example.data.model.BudgetScope
 import com.example.data.model.CategoryBudget
+import com.example.data.model.CreditCardRuleProgress
+import com.example.data.model.CreditCardSpendRule
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
 import com.example.data.model.FcmPushSettings
@@ -632,7 +634,8 @@ data class AccountSpendSummary(
     val limitPeriod: AccountLimitPeriod = AccountLimitPeriod.MONTHLY,
     val limitPeriodLabel: String = "Monthly",
     val isHidden: Boolean = false,
-    val allTransactions: List<ExpenseTransaction> = emptyList()
+    val allTransactions: List<ExpenseTransaction> = emptyList(),
+    val creditCardRulesProgress: List<CreditCardRuleProgress> = emptyList()
 ) {
     val progressFraction: Float
         get() = if (limit > 0.0) (limitSpent / limit).toFloat().coerceAtLeast(0f) else 0f
@@ -796,7 +799,8 @@ data class OneFamilyDashboardUiState(
     val householdFeatureEnabled: Boolean = false,
     val learnedMerchantRules: List<LearnedMerchantRule> = emptyList(),
     val autoLearningSettings: AutoLearningSettings = AutoLearningSettings(),
-    val refundSuggestions: List<RefundLinkSuggestion> = emptyList()
+    val refundSuggestions: List<RefundLinkSuggestion> = emptyList(),
+    val creditCardSpendRules: List<CreditCardSpendRule> = emptyList()
 ) {
     val activeCurrencySymbol: String
         get() = household?.currencySymbol?.takeIf { it.isNotBlank() }
@@ -948,10 +952,28 @@ class OneFamilyViewModel(
 
     private val householdFlow = activeHouseholdIdFlow
         .flatMapLatest { hid ->
-            if (hid.isBlank()) flowOf(null) else repository.observeHousehold(hid)
+            if (hid.isBlank()) {
+                flowOf(null)
+            } else {
+                repository.observeHousehold(hid).map { hh ->
+                    if (hh != null && currentUserId !in hh.memberUids) {
+                        viewModelScope.launch {
+                            repository.clearActiveHouseholdId()
+                        }
+                        _selectedScope.value = BudgetScope.PERSONAL_ONLY
+                        null
+                    } else {
+                        hh
+                    }
+                }
+            }
         }
         .catch { e -> handleStreamError(e); emit(null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val verifiedHouseholdIdFlow = householdFlow
+        .map { it?.id.orEmpty() }
+        .distinctUntilChanged()
 
     private val pendingInvitesFlow = if (currentUserEmail.isNotBlank()) {
         repository.observeEmailInvitedHouseholds(currentUserEmail)
@@ -963,7 +985,7 @@ class OneFamilyViewModel(
     private val personalExpensesFlow = repository.observePersonalExpenses(currentUserId)
         .catch { e -> handleStreamError(e); emit(emptyList()) }
 
-    private val sharedExpensesFlow = activeHouseholdIdFlow
+    private val sharedExpensesFlow = verifiedHouseholdIdFlow
         .flatMapLatest { hid ->
             if (hid.isBlank()) {
                 flowOf(emptyList())
@@ -976,7 +998,7 @@ class OneFamilyViewModel(
     private val personalBudgetsFlow = repository.observePersonalCategoryBudgets(currentUserId)
         .catch { e -> handleStreamError(e); emit(emptyList()) }
 
-    private val sharedBudgetsFlow = activeHouseholdIdFlow
+    private val sharedBudgetsFlow = verifiedHouseholdIdFlow
         .flatMapLatest { hid ->
             if (hid.isBlank()) {
                 flowOf(emptyList())
@@ -1115,6 +1137,7 @@ class OneFamilyViewModel(
         hiddenVirtualIds: Set<String> = emptySet(),
         untrackedVirtualIds: Set<String> = emptySet(),
         fcmSettings: FcmPushSettings = FcmPushSettings(),
+        creditCardRules: List<CreditCardSpendRule> = emptyList(),
         nowMillis: Long = System.currentTimeMillis()
     ): List<AccountSpendSummary> {
         fun matchSavedAccount(tx: ExpenseTransaction): FinancialAccount? {
@@ -1294,6 +1317,13 @@ class OneFamilyViewModel(
             } else {
                 ""
             }
+            val accountAllTxs = allScopedTxByAccount[acc.id].orEmpty().sortedByDescending { it.transactionDateMillis }
+            val ccRulesProgress = CreditCardRulePeriodUtils.evaluateRulesForAccount(
+                account = acc,
+                allRules = creditCardRules,
+                accountTransactions = accountAllTxs,
+                referenceMillis = nowMillis
+            )
             AccountSpendSummary(
                 account = acc,
                 section = sec,
@@ -1308,7 +1338,8 @@ class OneFamilyViewModel(
                 limitPeriod = limitPeriod,
                 limitPeriodLabel = limitPeriodLabel,
                 isHidden = resolvedHidden,
-                allTransactions = allScopedTxByAccount[acc.id].orEmpty().sortedByDescending { it.transactionDateMillis }
+                allTransactions = accountAllTxs,
+                creditCardRulesProgress = ccRulesProgress
             )
         }.sortedWith(
             compareBy<AccountSpendSummary> { sectionOrder.indexOf(it.section) }
@@ -1320,14 +1351,15 @@ class OneFamilyViewModel(
 
     private val autoLearningStateFlow = combine(
         LocalAccountSessionManager.learnedMerchantRules,
-        LocalAccountSessionManager.autoLearningSettings
-    ) { rules, settings -> rules to settings }
+        LocalAccountSessionManager.autoLearningSettings,
+        LocalAccountSessionManager.creditCardSpendRules
+    ) { rules, settings, ccRules -> Triple(rules, settings, ccRules) }
 
     val uiState: StateFlow<OneFamilyDashboardUiState> = combine(
         coreDataFlow,
         filterStateFlow,
         autoLearningStateFlow
-    ) { core, filter, (learnedRules, learningSettings) ->
+    ) { core, filter, (learnedRules, learningSettings, ccRules) ->
         val householdEnabled = filter.householdFeatureEnabled
         val effectiveScope = if (!householdEnabled) BudgetScope.PERSONAL_ONLY else filter.scope
 
@@ -1649,6 +1681,7 @@ class OneFamilyViewModel(
             hiddenVirtualIds = filter.hiddenVirtualIds,
             untrackedVirtualIds = filter.untrackedVirtualIds,
             fcmSettings = filter.fcmSettings,
+            creditCardRules = ccRules,
             nowMillis = nowMillis
         )
 
@@ -1712,7 +1745,7 @@ class OneFamilyViewModel(
             userProfile = core.profile,
             household = if (householdEnabled) core.household else null,
             householdMemberOptions = householdMemberOptions,
-            pendingEmailInvites = if (householdEnabled) core.invites else emptyList(),
+            pendingEmailInvites = core.invites,
             selectedScope = effectiveScope,
             selectedPeriod = selectedPeriod,
             selectedDateRangePreset = dateRangePreset,
@@ -1757,7 +1790,8 @@ class OneFamilyViewModel(
             householdFeatureEnabled = householdEnabled,
             learnedMerchantRules = learnedRules,
             autoLearningSettings = learningSettings,
-            refundSuggestions = refundSuggestions
+            refundSuggestions = refundSuggestions,
+            creditCardSpendRules = ccRules
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -3701,7 +3735,12 @@ class OneFamilyViewModel(
                 userDisplayName = currentUserName,
                 userEmail = currentUserEmail
             ).onSuccess {
+                repository.getAppContext()?.let { ctx ->
+                    LocalAccountSessionManager.setHouseholdFeatureEnabled(ctx, true)
+                }
                 _selectedScope.value = BudgetScope.HOUSEHOLD_SHARED
+                _errorMessage.value = null
+                _statusBanner.value = "Created family '$name'! New transactions will sync into your family budget."
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "Failed to create household."
             }
@@ -3709,15 +3748,21 @@ class OneFamilyViewModel(
     }
 
     fun joinHouseholdWithCode(joinCode: String) {
+        val cleanCode = joinCode.filter { it.isLetterOrDigit() }.uppercase()
         viewModelScope.launch {
             repository.joinHouseholdByCode(
-                rawJoinCode = joinCode,
+                rawJoinCode = cleanCode,
                 userDisplayName = currentUserName,
                 userEmail = currentUserEmail
             ).onSuccess {
+                repository.getAppContext()?.let { ctx ->
+                    LocalAccountSessionManager.setHouseholdFeatureEnabled(ctx, true)
+                }
                 _selectedScope.value = BudgetScope.HOUSEHOLD_SHARED
+                _errorMessage.value = null
+                _statusBanner.value = "Joined family household! Your transactions will sync straight into the family budget."
             }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "Could not join household with code $joinCode."
+                _errorMessage.value = err.localizedMessage ?: "Could not join household with code $cleanCode."
             }
         }
     }
@@ -3729,7 +3774,12 @@ class OneFamilyViewModel(
                 userDisplayName = currentUserName,
                 userEmail = currentUserEmail
             ).onSuccess {
+                repository.getAppContext()?.let { ctx ->
+                    LocalAccountSessionManager.setHouseholdFeatureEnabled(ctx, true)
+                }
                 _selectedScope.value = BudgetScope.HOUSEHOLD_SHARED
+                _errorMessage.value = null
+                _statusBanner.value = "Joined '${household.name}'! Your transactions will sync straight into the family budget."
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "Failed to accept invitation."
             }
@@ -3740,8 +3790,42 @@ class OneFamilyViewModel(
         val household = uiState.value.household ?: return
         viewModelScope.launch {
             repository.inviteMemberByEmail(household, email)
+                .onSuccess {
+                    _errorMessage.value = null
+                    _statusBanner.value = "Invitation sent to ${email.trim().lowercase()}."
+                }
                 .onFailure { err ->
                     _errorMessage.value = err.localizedMessage ?: "Failed to send invite."
+                }
+        }
+    }
+
+    fun leaveCurrentHousehold() {
+        val household = uiState.value.household ?: return
+        viewModelScope.launch {
+            repository.leaveHousehold(household)
+                .onSuccess {
+                    _selectedScope.value = BudgetScope.PERSONAL_ONLY
+                    _errorMessage.value = null
+                    _statusBanner.value = "Left '${household.name}'. You can join or create a family anytime."
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.localizedMessage ?: "Could not leave household."
+                }
+        }
+    }
+
+    fun removeFamilyMember(targetUid: String) {
+        val household = uiState.value.household ?: return
+        val memberName = household.memberNames[targetUid] ?: "Member"
+        viewModelScope.launch {
+            repository.removeMemberFromHousehold(household, targetUid)
+                .onSuccess {
+                    _errorMessage.value = null
+                    _statusBanner.value = "Removed $memberName from '${household.name}'."
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.localizedMessage ?: "Could not remove member."
                 }
         }
     }

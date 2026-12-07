@@ -3290,13 +3290,17 @@ fun ExpenseTransactionItemCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!memberOwnerLabel.isNullOrBlank() && memberAccentColor != null) {
+                        if (!memberOwnerLabel.isNullOrBlank() &&
+                            memberAccentColor != null &&
+                            !memberOwnerLabel.equals("You", ignoreCase = true)
+                        ) {
                             Surface(
-                                shape = RoundedCornerShape(50),
+                                shape = CircleShape,
                                 color = memberAccentColor.copy(alpha = 0.16f),
                                 border = BorderStroke(0.9.dp, memberAccentColor.copy(alpha = 0.50f)),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .size(26.dp)
+                                    .clip(CircleShape)
                                     .then(
                                         if (onMemberBadgeClick != null) {
                                             Modifier.clickable {
@@ -3309,24 +3313,12 @@ fun ExpenseTransactionItemCard(
                                     )
                                     .testTag("tx_member_badge_${expense.id}")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(memberAccentColor)
-                                    )
-                                    Text(
-                                        text = memberOwnerLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = memberAccentColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Groups,
+                                        contentDescription = "Shared by $memberOwnerLabel",
+                                        tint = memberAccentColor,
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
@@ -3491,46 +3483,6 @@ fun ExpenseTransactionItemCard(
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        } else if (isIncome && onLinkRefund != null && (
-                                hasRefundSuggestion ||
-                                    expense.category.equals("Cashback", ignoreCase = true) ||
-                                    expense.category.equals("Refund", ignoreCase = true) ||
-                                    expense.title.contains("refund", ignoreCase = true) ||
-                                    expense.title.contains("cashback", ignoreCase = true) ||
-                                    expense.title.contains("reversal", ignoreCase = true)
-                                )
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable {
-                                        performHaptic()
-                                        onLinkRefund()
-                                    }
-                                    .testTag("link_refund_pill_${expense.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Savings,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Link Refund",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer
                                     )
                                 }
                             }
