@@ -149,6 +149,7 @@ import com.example.ui.viewmodel.AccountLimitPeriodUtils
 import com.example.ui.components.AccountsCarouselStrip
 import com.example.ui.components.AppDatePickerDialog
 import com.example.ui.components.AxioMonthlySpendBarStrip
+import com.example.ui.components.BillRemindersHomeCard
 import com.example.ui.components.CategoryBadgeGlyph
 import com.example.ui.components.CategoryDonutChart
 import com.example.ui.components.CategorySubTabItem
@@ -362,7 +363,7 @@ private fun computeFilteredMonthlyBarsForDisplay(
             val matchesAcc = uiState.selectedAccountFilter == "All" ||
                 tx.accountName.equals(uiState.selectedAccountFilter, ignoreCase = true)
             val matchesTag = uiState.selectedTagFilter == "All" ||
-                tx.tags.any { it.trim().removePrefix("#").equals(cleanTagFilter, ignoreCase = true) } ||
+                ExpenseTransaction.sanitizeTags(tx.tags).any { it.equals(cleanTagFilter, ignoreCase = true) } ||
                 tx.paymentMode.equals(cleanTagFilter, ignoreCase = true)
             val matchesMerchant = uiState.selectedMerchantFilter == "All" ||
                 com.example.ui.viewmodel.MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) == cleanMerchantKey
@@ -856,23 +857,6 @@ fun HomeTabScreen(
         }
     }
 
-    // 2. Recurring Bills & Utilities / Rent reminders auto-derived from expenses (excluding duplicates in savedBillReminders)
-    val autoDetectedBillExpenses = remember(uiState.allScopedExpenses, savedBillReminders) {
-        val customTitles = savedBillReminders.map { it.title.trim().lowercase() }.toSet()
-        uiState.allScopedExpenses
-            .filter { tx ->
-                !tx.isExcludedFromExpense &&
-                    !tx.type.equals("INCOME", ignoreCase = true) && (
-                    tx.category.equals("Bills & Utilities", ignoreCase = true) ||
-                        tx.category.equals("Rent & Housing", ignoreCase = true)
-                    ) &&
-                    tx.title.trim().lowercase() !in customTitles
-            }
-            .sortedByDescending { it.transactionDateMillis }
-            .distinctBy { it.title.trim().lowercase() }
-            .take(4)
-    }
-
     // 3. Configured Set Limits (Overall Monthly Budget + Account/Card Spend Limits + Category Budgets)
     val activeAccountLimits = remember(uiState.accountSummaries) {
         uiState.accountSummaries.filter { !it.account.isHidden && it.limit > 0.0 }
@@ -1086,6 +1070,11 @@ fun HomeTabScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    Text(
+                        text = "Monthly from Jan 2000 • scroll & tap bar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     MonthlyBarGraph(
                         bars = uiState.monthlyTrendBars,
@@ -1098,249 +1087,38 @@ fun HomeTabScreen(
             }
         }
 
-        // 6. Clean Bill Reminders Section
-        item {
-            val totalRemindersCount = creditCardReminders.size + savedBillReminders.size + autoDetectedBillExpenses.size
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = dimens.horizontalPadding)
-                    .padding(bottom = 12.dp)
-                    .testTag("home_bill_reminders_card"),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(dimens.cardPadding),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Bill Reminders",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                performHaptic()
-                                showAddBillReminderDialog = true
-                            },
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_add_bill_reminder_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add Bill Reminder",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Add",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    if (totalRemindersCount == 0) {
-                        Text(
-                            text = "No upcoming bills",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                    } else {
-                        val todayDay = remember {
-                            java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
-                        }
-                        var renderedBillRows = 0
-
-                        // A. Credit Card Billing Cycle Reminders
-                        creditCardReminders.forEach { summary ->
-                            if (renderedBillRows > 0) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                            }
-                            renderedBillRows++
-                            val acc = summary.account
-                            val cycleDay = acc.billingCycleDay.coerceIn(1, 31)
-                            val cycleRange = remember(cycleDay) {
-                                AccountLimitPeriodUtils.formatBillingCycleRange(cycleDay)
-                            }
-                            val safeAccId = acc.id.ifBlank { acc.name }.lowercase().replace(Regex("[^a-z0-9]+"), "_")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        performHaptic()
-                                        onAccountClick(acc.id)
-                                    }
-                                    .padding(vertical = 8.dp)
-                                    .testTag("home_bill_reminder_item_$safeAccId"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = acc.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "Cycle Day $cycleDay · $cycleRange",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = formatCurrency(summary.spent, currency),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (summary.isOverLimit) BudgetDangerCoral else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // B. User-Added Custom Bill Reminders
-                        savedBillReminders.forEach { reminder ->
-                            if (renderedBillRows > 0) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                            }
-                            renderedBillRows++
-                            val safeRemId = reminder.id.lowercase().replace(Regex("[^a-z0-9]+"), "_")
-                            val daysDiff = if (reminder.dueDayOfMonth >= todayDay) {
-                                reminder.dueDayOfMonth - todayDay
-                            } else {
-                                (30 - todayDay) + reminder.dueDayOfMonth
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .testTag("home_bill_reminder_item_$safeRemId"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = reminder.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (daysDiff == 0) {
-                                            "Due today · Day ${reminder.dueDayOfMonth}"
-                                        } else {
-                                            "Due Day ${reminder.dueDayOfMonth} · in ${daysDiff}d"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (reminder.amount > 0.0) {
-                                        Text(
-                                            text = formatCurrency(reminder.amount, currency),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            performHaptic()
-                                            LocalAccountSessionManager.deleteBillReminder(context, reminder.id)
-                                        },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .size(48.dp)
-                                            .testTag("home_delete_bill_reminder_$safeRemId")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DeleteOutline,
-                                            contentDescription = "Delete Bill Reminder",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // C. Auto-Detected Recurring Bills & Utilities
-                        autoDetectedBillExpenses.forEach { billTx ->
-                            if (renderedBillRows > 0) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                            }
-                            renderedBillRows++
-                            val billDay = remember(billTx.transactionDateMillis) {
-                                java.util.Calendar.getInstance().apply {
-                                    timeInMillis = billTx.transactionDateMillis
-                                }.get(java.util.Calendar.DAY_OF_MONTH)
-                            }
-                            val safeBillId = billTx.id.lowercase().replace(Regex("[^a-z0-9]+"), "_")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        performHaptic()
-                                        onOpenAllTransactionsPage()
-                                    }
-                                    .padding(vertical = 8.dp)
-                                    .testTag("home_bill_reminder_item_$safeBillId"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = billTx.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${billTx.category} · Day $billDay",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = formatCurrency(billTx.amount, currency),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = ReceiptMonoFontFamily),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
+        // 6. Clean Bill Reminders Section (with transaction matching & Paid Bills section)
+        item(key = "home_bill_reminders_section") {
+            BillRemindersHomeCard(
+                creditCardReminders = creditCardReminders,
+                savedBillReminders = savedBillReminders,
+                allScopedExpenses = uiState.allScopedExpenses,
+                currency = currency,
+                onAccountClick = onAccountClick,
+                onOpenAllTransactionsPage = onOpenAllTransactionsPage,
+                onAddBillClick = { showAddBillReminderDialog = true },
+                onLinkTransactionAndMarkPaid = { reminder, tx, cycleKey ->
+                    LocalAccountSessionManager.linkTransactionAndMarkBillPaid(
+                        context = context,
+                        reminder = reminder,
+                        transaction = tx,
+                        cycleKey = cycleKey
+                    )
+                },
+                onMarkBillPaidWithoutTransaction = { reminder, cycleKey ->
+                    LocalAccountSessionManager.markBillPaidWithoutTransaction(
+                        context = context,
+                        reminder = reminder,
+                        cycleKey = cycleKey
+                    )
+                },
+                onMarkBillUnpaid = { reminderId ->
+                    LocalAccountSessionManager.markBillUnpaid(context, reminderId)
+                },
+                onDeleteBillReminder = { reminderId ->
+                    LocalAccountSessionManager.deleteBillReminder(context, reminderId)
                 }
-            }
+            )
         }
 
         // 7. Clean Active Limits Section
@@ -1730,6 +1508,7 @@ fun HomeTabScreen(
 
     if (showAddBillReminderDialog) {
         var billTitle by rememberSaveable { mutableStateOf("") }
+        var billMerchant by rememberSaveable { mutableStateOf("") }
         var billAmount by rememberSaveable { mutableStateOf("") }
         var billDueDay by rememberSaveable { mutableStateOf(5) }
         var billDueDateMillis by rememberSaveable {
@@ -1754,6 +1533,16 @@ fun HomeTabScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("bill_reminder_title_input")
+                    )
+                    OutlinedTextField(
+                        value = billMerchant,
+                        onValueChange = { billMerchant = it.take(60) },
+                        label = { Text("Merchant / Payee (optional, for matching)") },
+                        placeholder = { Text("e.g. JioFiber, BESCOM, Airtel") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bill_reminder_merchant_input")
                     )
                     OutlinedTextField(
                         value = billAmount,
@@ -1835,6 +1624,7 @@ fun HomeTabScreen(
                                 context = context,
                                 reminder = BillReminder(
                                     title = titleClean,
+                                    merchantName = billMerchant.trim().take(60),
                                     amount = billAmount.toDoubleOrNull() ?: 0.0,
                                     dueDayOfMonth = billDueDay.coerceIn(1, 31)
                                 )

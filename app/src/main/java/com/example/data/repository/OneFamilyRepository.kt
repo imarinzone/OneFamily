@@ -921,11 +921,7 @@ class OneFamilyRepository(
                 collectionRef.document()
             }
 
-            val cleanTags = tags.map { it.trim().removePrefix("#") }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .take(10)
-                .map { it.take(40) }
+            val cleanTags = ExpenseTransaction.sanitizeTags(tags)
 
             val cleanLinkedSigs = linkedSmsSignatures
                 .map { it.trim().take(200) }
@@ -1234,9 +1230,9 @@ class OneFamilyRepository(
 
                         val docId = "sms_${candidate.id}"
                         val docRef = collectionRef.document(docId)
-                        val tags = listOf("sms-auto", parsed.bankName.lowercase().replace(" ", "-").take(35))
-                            .filter { it.isNotBlank() }
-                            .distinct()
+                        val tags = ExpenseTransaction.sanitizeTags(
+                            listOf(parsed.bankName.lowercase().replace(" ", "-").take(35))
+                        )
 
                         val paymentMode = if (candidate.suggestedPaymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) {
                             candidate.suggestedPaymentMode
@@ -1416,11 +1412,7 @@ class OneFamilyRepository(
         val wantShared = isShared && household != null
         val wasShared = existing.visibility == "SHARED" && existing.householdId.isNotBlank()
 
-        val cleanTags = tags.map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
-            .map { it.take(40) }
+        val cleanTags = ExpenseTransaction.sanitizeTags(tags)
 
         val validMode = if (paymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) paymentMode else "UPI"
         val validType = if (type == "INCOME") "INCOME" else "EXPENSE"
@@ -1824,11 +1816,7 @@ class OneFamilyRepository(
             db.collection("users").document(uid)
                 .collection("personal_expenses").document(docId)
         }
-        val cleanTags = expense.tags.map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
-            .map { it.take(40) }
+        val cleanTags = ExpenseTransaction.sanitizeTags(expense.tags)
         val cleanLinkedSigs = expense.linkedSmsSignatures
             .map { it.trim().take(200) }
             .filter { it.isNotBlank() }
@@ -1973,11 +1961,7 @@ class OneFamilyRepository(
             db.collection("users").document(uid)
                 .collection("personal_expenses").document(expense.id)
         }
-        val cleanTags = expense.tags.map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
-            .map { it.take(40) }
+        val cleanTags = ExpenseTransaction.sanitizeTags(expense.tags)
         val cleanLinkedSigs = expense.linkedSmsSignatures
             .map { it.trim().take(200) }
             .filter { it.isNotBlank() }
@@ -2064,11 +2048,7 @@ class OneFamilyRepository(
             addAll(duplicateTx.linkedSmsSignatures)
         }.distinct().take(20)
 
-        val combinedTags = (primaryTx.tags + duplicateTx.tags + "linked-duplicate")
-            .map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
+        val combinedTags = ExpenseTransaction.sanitizeTags(primaryTx.tags + duplicateTx.tags + "linked-duplicate")
 
         val cleanedPrimaryNotes = com.example.data.sms.SmsInboxReader.stripSyntheticAutoParsedNote(primaryTx.notes)
         val linkNoteSuffix = "[Linked Duplicate: ${duplicateTx.title} • ${duplicateTx.accountName}]"

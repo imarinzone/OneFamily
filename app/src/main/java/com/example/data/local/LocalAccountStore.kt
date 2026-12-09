@@ -557,13 +557,78 @@ object LocalAccountSessionManager {
         val normalized = reminder.copy(
             id = id,
             title = cleanTitle,
+            merchantName = reminder.merchantName.trim().take(60),
             amount = reminder.amount.coerceAtLeast(0.0),
-            dueDayOfMonth = reminder.dueDayOfMonth.coerceIn(1, 31)
+            dueDayOfMonth = reminder.dueDayOfMonth.coerceIn(1, 31),
+            paidCycleKey = reminder.paidCycleKey.trim().take(16),
+            linkedTransactionId = reminder.linkedTransactionId.trim().take(128),
+            linkedTransactionTitle = reminder.linkedTransactionTitle.trim().take(150),
+            linkedTransactionAmount = reminder.linkedTransactionAmount.coerceAtLeast(0.0),
+            linkedTransactionDateMillis = reminder.linkedTransactionDateMillis.coerceAtLeast(0L),
+            paidAtMillis = reminder.paidAtMillis.coerceAtLeast(0L)
         )
         val existing = _billReminders.value.filterNot { it.id == id }
         val updated = (existing + normalized).sortedBy { it.dueDayOfMonth }
         _billReminders.value = updated
         saveBillReminders(context, updated)
+    }
+
+    fun linkTransactionAndMarkBillPaid(
+        context: Context,
+        reminder: BillReminder,
+        transaction: ExpenseTransaction,
+        cycleKey: String
+    ) {
+        addOrUpdateBillReminder(
+            context = context,
+            reminder = reminder.copy(
+                merchantName = reminder.merchantName.ifBlank { transaction.title.trim().take(60) },
+                amount = if (reminder.amount > 0.0) reminder.amount else transaction.amount,
+                isPaidCurrentCycle = true,
+                paidCycleKey = cycleKey,
+                linkedTransactionId = transaction.id,
+                linkedTransactionTitle = transaction.title.trim().ifBlank { transaction.category }.take(150),
+                linkedTransactionAmount = transaction.amount.coerceAtLeast(0.0),
+                linkedTransactionDateMillis = transaction.transactionDateMillis.coerceAtLeast(0L),
+                paidAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun markBillPaidWithoutTransaction(
+        context: Context,
+        reminder: BillReminder,
+        cycleKey: String
+    ) {
+        addOrUpdateBillReminder(
+            context = context,
+            reminder = reminder.copy(
+                isPaidCurrentCycle = true,
+                paidCycleKey = cycleKey,
+                linkedTransactionId = "",
+                linkedTransactionTitle = "",
+                linkedTransactionAmount = 0.0,
+                linkedTransactionDateMillis = 0L,
+                paidAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun markBillUnpaid(context: Context, reminderId: String) {
+        ensureInitialized(context)
+        val target = _billReminders.value.firstOrNull { it.id == reminderId } ?: return
+        addOrUpdateBillReminder(
+            context = context,
+            reminder = target.copy(
+                isPaidCurrentCycle = false,
+                paidCycleKey = "",
+                linkedTransactionId = "",
+                linkedTransactionTitle = "",
+                linkedTransactionAmount = 0.0,
+                linkedTransactionDateMillis = 0L,
+                paidAtMillis = 0L
+            )
+        )
     }
 
     fun deleteBillReminder(context: Context, reminderId: String) {
@@ -604,11 +669,18 @@ object LocalAccountSessionManager {
                 JSONObject().apply {
                     put("id", item.id)
                     put("title", item.title)
+                    put("merchantName", item.merchantName)
                     put("amount", item.amount)
                     put("dueDayOfMonth", item.dueDayOfMonth.coerceIn(1, 31))
                     put("category", item.category)
                     put("accountName", item.accountName)
                     put("isPaidCurrentCycle", item.isPaidCurrentCycle)
+                    put("paidCycleKey", item.paidCycleKey)
+                    put("linkedTransactionId", item.linkedTransactionId)
+                    put("linkedTransactionTitle", item.linkedTransactionTitle)
+                    put("linkedTransactionAmount", item.linkedTransactionAmount)
+                    put("linkedTransactionDateMillis", item.linkedTransactionDateMillis)
+                    put("paidAtMillis", item.paidAtMillis)
                 }
             )
         }
@@ -627,11 +699,18 @@ object LocalAccountSessionManager {
                         BillReminder(
                             id = o.optString("id", "bill_$i"),
                             title = title,
-                            amount = o.optDouble("amount", 0.0),
+                            merchantName = o.optString("merchantName", "").trim(),
+                            amount = o.optDouble("amount", 0.0).coerceAtLeast(0.0),
                             dueDayOfMonth = o.optInt("dueDayOfMonth", 1).coerceIn(1, 31),
                             category = o.optString("category", "Bills & Utilities"),
                             accountName = o.optString("accountName", ""),
-                            isPaidCurrentCycle = o.optBoolean("isPaidCurrentCycle", false)
+                            isPaidCurrentCycle = o.optBoolean("isPaidCurrentCycle", false),
+                            paidCycleKey = o.optString("paidCycleKey", "").trim(),
+                            linkedTransactionId = o.optString("linkedTransactionId", "").trim(),
+                            linkedTransactionTitle = o.optString("linkedTransactionTitle", "").trim(),
+                            linkedTransactionAmount = o.optDouble("linkedTransactionAmount", 0.0).coerceAtLeast(0.0),
+                            linkedTransactionDateMillis = o.optLong("linkedTransactionDateMillis", 0L).coerceAtLeast(0L),
+                            paidAtMillis = o.optLong("paidAtMillis", 0L).coerceAtLeast(0L)
                         )
                     )
                 }
@@ -1754,13 +1833,14 @@ object LocalAccountDataStore {
         val hasGenuineSms = cachedSms != null ||
             (tx.rawSmsBody.isNotBlank() && !com.example.data.sms.SmsInboxReader.isSyntheticAutoParsedText(tx.rawSmsBody)) ||
             notesSmsBody.isNotBlank()
+        val sanitizedTags = ExpenseTransaction.sanitizeTags(tx.tags)
         return if (hasGenuineSms) {
-            tx.copy(notes = finalNotes)
+            tx.copy(notes = finalNotes, tags = sanitizedTags)
         } else {
             tx.copy(
                 notes = finalNotes,
                 smsSignature = "",
-                tags = tx.tags.filterNot { it.equals("sms-auto", ignoreCase = true) }
+                tags = sanitizedTags
             )
         }
     }
@@ -2338,7 +2418,7 @@ object LocalAccountDataStore {
                         category = def.category,
                         accountName = def.accountName,
                         paymentMode = def.paymentMode,
-                        tags = listOf("mock-sample", def.accountName.lowercase().replace(" ", "-")),
+                        tags = ExpenseTransaction.sanitizeTags(listOf(def.accountName.lowercase().replace(" ", "-"))),
                         notes = "",
                         visibility = if (def.isShared) "SHARED" else "PERSONAL",
                         smsSignature = sig,
@@ -2454,7 +2534,7 @@ object LocalAccountDataStore {
                         category = def.category,
                         accountName = def.accountName,
                         paymentMode = def.paymentMode,
-                        tags = listOf("mock-family", def.accountName.lowercase().replace(" ", "-")),
+                        tags = ExpenseTransaction.sanitizeTags(listOf(def.accountName.lowercase().replace(" ", "-"))),
                         notes = "",
                         visibility = if (def.isShared) "SHARED" else "PERSONAL",
                         smsSignature = sig,
@@ -3074,10 +3154,7 @@ object LocalAccountDataStore {
         val memberUids = if (effectiveShared) (household!!.memberUids + uid).distinct() else listOf(uid)
         val docId = if (!customDocId.isNullOrBlank()) customDocId else "local_tx_${UUID.randomUUID().toString().take(12)}"
 
-        val cleanTags = tags.map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
+        val cleanTags = ExpenseTransaction.sanitizeTags(tags)
 
         val cachedRec = if (rawSmsBody.isBlank() && smsSignature.isNotBlank()) {
             getSmsRecordBySignature(smsSignature)
@@ -3206,9 +3283,9 @@ object LocalAccountDataStore {
             val merchantTitle = (parsed.merchant?.takeIf { it.isNotBlank() }
                 ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}").take(150)
             val docId = "sms_${candidate.id}"
-            val tags = listOf("sms-auto", parsed.bankName.lowercase().replace(" ", "-").take(35))
-                .filter { it.isNotBlank() }
-                .distinct()
+            val tags = ExpenseTransaction.sanitizeTags(
+                listOf(parsed.bankName.lowercase().replace(" ", "-").take(35))
+            )
             val paymentMode = if (candidate.suggestedPaymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) {
                 candidate.suggestedPaymentMode
             } else {
@@ -3323,7 +3400,7 @@ object LocalAccountDataStore {
         val wantShared = isShared && household != null
         val targetHouseholdId = if (wantShared) household!!.id else ""
         val memberUids = if (wantShared) (household!!.memberUids + uid).distinct() else listOf(uid)
-        val cleanTags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct().take(10)
+        val cleanTags = ExpenseTransaction.sanitizeTags(tags)
         val validMode = if (paymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) paymentMode else "UPI"
         val validType = if (type == "INCOME") "INCOME" else "EXPENSE"
 
@@ -3477,11 +3554,7 @@ object LocalAccountDataStore {
             addAll(duplicateTx.linkedSmsSignatures)
         }.distinct()
 
-        val combinedTags = (primaryTx.tags + duplicateTx.tags + "linked-duplicate")
-            .map { it.trim().removePrefix("#") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
+        val combinedTags = ExpenseTransaction.sanitizeTags(primaryTx.tags + duplicateTx.tags + "linked-duplicate")
 
         val cleanedPrimaryNotes = com.example.data.sms.SmsInboxReader.stripSyntheticAutoParsedNote(primaryTx.notes)
         val linkNoteSuffix = "[Linked Duplicate: ${duplicateTx.title} • ${duplicateTx.accountName}]"
@@ -3540,10 +3613,9 @@ object LocalAccountDataStore {
      * `[Linked Duplicate: ...]` note lines) from [tx].
      */
     fun stripLinkedDuplicateArtifacts(tx: ExpenseTransaction): ExpenseTransaction {
-        val cleanedTags = tx.tags
-            .filterNot { it.equals("linked-duplicate", ignoreCase = true) }
-            .distinct()
-            .take(10)
+        val cleanedTags = ExpenseTransaction.sanitizeTags(
+            tx.tags.filterNot { it.equals("linked-duplicate", ignoreCase = true) }
+        )
         val cleanedNotes = tx.notes
             .replace(Regex("""\[Linked Duplicate:[^\]]*]""", RegexOption.IGNORE_CASE), "")
             .lines()
@@ -4555,7 +4627,7 @@ object LocalAccountDataStore {
             category = com.example.data.model.ExpenseCategories.normalizeCategory(o.optString("category", "Unknown")),
             accountName = o.optString("accountName", "Cash"),
             paymentMode = o.optString("paymentMode", "UPI"),
-            tags = tags,
+            tags = ExpenseTransaction.sanitizeTags(tags),
             notes = o.optString("notes", ""),
             visibility = o.optString("visibility", "PERSONAL"),
             smsSignature = o.optString("smsSignature", ""),

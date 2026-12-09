@@ -252,11 +252,18 @@ object SettingsAndRulesBackupManager {
                         JSONObject().apply {
                             put("id", item.id)
                             put("title", item.title)
+                            put("merchantName", item.merchantName)
                             put("amount", item.amount)
                             put("dueDayOfMonth", item.dueDayOfMonth.coerceIn(1, 31))
                             put("category", item.category)
                             put("accountName", item.accountName)
                             put("isPaidCurrentCycle", item.isPaidCurrentCycle)
+                            put("paidCycleKey", item.paidCycleKey)
+                            put("linkedTransactionId", item.linkedTransactionId)
+                            put("linkedTransactionTitle", item.linkedTransactionTitle)
+                            put("linkedTransactionAmount", item.linkedTransactionAmount)
+                            put("linkedTransactionDateMillis", item.linkedTransactionDateMillis)
+                            put("paidAtMillis", item.paidAtMillis)
                         }
                     )
                 }
@@ -424,13 +431,20 @@ object SettingsAndRulesBackupManager {
                         BillReminder(
                             id = o.optString("id", "bill_imp_$i").ifBlank { "bill_imp_$i" },
                             title = title,
+                            merchantName = o.optString("merchantName", "").trim().take(60),
                             amount = o.optDouble("amount", 0.0).coerceAtLeast(0.0),
                             dueDayOfMonth = o.optInt("dueDayOfMonth", 1).coerceIn(1, 31),
                             category = ExpenseCategories.normalizeCategory(
                                 o.optString("category", "Bills & Utilities")
                             ),
                             accountName = o.optString("accountName", "").trim().take(60),
-                            isPaidCurrentCycle = o.optBoolean("isPaidCurrentCycle", false)
+                            isPaidCurrentCycle = o.optBoolean("isPaidCurrentCycle", false),
+                            paidCycleKey = o.optString("paidCycleKey", "").trim().take(16),
+                            linkedTransactionId = o.optString("linkedTransactionId", "").trim().take(128),
+                            linkedTransactionTitle = o.optString("linkedTransactionTitle", "").trim().take(150),
+                            linkedTransactionAmount = o.optDouble("linkedTransactionAmount", 0.0).coerceAtLeast(0.0),
+                            linkedTransactionDateMillis = o.optLong("linkedTransactionDateMillis", 0L).coerceAtLeast(0L),
+                            paidAtMillis = o.optLong("paidAtMillis", 0L).coerceAtLeast(0L)
                         )
                     )
                 }

@@ -1563,7 +1563,7 @@ class OneFamilyViewModel(
         }
 
         fun effectiveTagsForTransaction(tx: ExpenseTransaction): List<String> {
-            val explicit = tx.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
+            val explicit = ExpenseTransaction.sanitizeTags(tx.tags)
             if (explicit.isNotEmpty()) return explicit
             val mode = tx.paymentMode.trim().uppercase()
             val titleLower = tx.title.lowercase()
@@ -1603,7 +1603,7 @@ class OneFamilyViewModel(
             val matchesAcc = filter.account == "All" || tx.accountName.equals(filter.account, ignoreCase = true)
             val matchesTag = filter.tag == "All" ||
                 effectiveTagsForTransaction(tx).any { it.equals(cleanTagFilter, ignoreCase = true) } ||
-                tx.tags.any { it.trim().removePrefix("#").equals(cleanTagFilter, ignoreCase = true) } ||
+                ExpenseTransaction.sanitizeTags(tx.tags).any { it.equals(cleanTagFilter, ignoreCase = true) } ||
                 tx.paymentMode.equals(cleanTagFilter, ignoreCase = true)
             val matchesMerchant = filter.merchant == "All" ||
                 MerchantCategoryUpdatePrompt.normalizeMerchantKey(tx.title) ==
@@ -2896,7 +2896,9 @@ class OneFamilyViewModel(
                 category = category,
                 accountName = candidate.suggestedAccountName,
                 paymentMode = candidate.suggestedPaymentMode,
-                tags = (customTags + listOf("sms-auto", parsed.bankName.lowercase().replace(" ", "-"))).distinct(),
+                tags = ExpenseTransaction.sanitizeTags(
+                    customTags + listOf(parsed.bankName.lowercase().replace(" ", "-"))
+                ),
                 notes = "",
                 isShared = shareFlag,
                 smsSignature = candidate.id,
@@ -3003,9 +3005,7 @@ class OneFamilyViewModel(
             }
             addCustomCategory(normalizedCategory, context = context)
             val state = uiState.value
-            val tags = tagsInput.split(",", " ")
-                .map { it.trim().removePrefix("#") }
-                .filter { it.isNotBlank() }
+            val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
             val shareFlag = state.householdFeatureEnabled && isShared && state.household != null
 
             val result = repository.addExpense(
@@ -3182,9 +3182,7 @@ class OneFamilyViewModel(
                 type
             }
             addCustomCategory(normalizedCategory)
-            val tags = tagsInput.split(",", " ")
-                .map { it.trim().removePrefix("#") }
-                .filter { it.isNotBlank() }
+            val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
 
             repository.updateExpense(
                 existing = original,

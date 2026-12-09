@@ -1120,7 +1120,9 @@ object TransactionNotificationHelper {
                 ?: cachedProfile?.displayName?.takeIf { it.isNotBlank() }
                 ?: "Member"
             val currencySymbol = cachedProfile?.currencySymbol?.takeIf { it.isNotBlank() } ?: "₹"
-            val txTags = listOf("sms-auto", parsed.bankName.lowercase().replace(" ", "-"))
+            val txTags = com.example.data.model.ExpenseTransaction.sanitizeTags(
+                listOf(parsed.bankName.lowercase().replace(" ", "-"))
+            )
             val txNotes = ""
 
             // 3. Persist immediately to local store so the transaction is never lost even if process is killed

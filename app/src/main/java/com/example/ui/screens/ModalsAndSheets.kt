@@ -425,11 +425,11 @@ internal fun mergeSelectedTimePreservingDate(
 }
 
 internal fun parseSpaceSeparatedTags(raw: String, maxTags: Int = 10): List<String> {
-    return raw.split(Regex("[\\s,]+"))
-        .map { it.trim().removePrefix("#").take(40) }
-        .filter { it.isNotBlank() }
-        .distinctBy { it.lowercase() }
-        .take(maxTags)
+    return ExpenseTransaction.sanitizeTags(
+        tags = raw.split(Regex("[\\s,]+")),
+        maxTags = maxTags,
+        maxTagLength = 40
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -627,6 +627,10 @@ private fun InteractiveReceiptSheet(
     canLinkRefund: Boolean = false,
     onLinkRefund: (() -> Unit)? = null,
     onUnlinkRefund: (() -> Unit)? = null,
+    linkedBillSummaryLabel: String? = null,
+    matchingBillLabel: String? = null,
+    onLinkMatchingBill: (() -> Unit)? = null,
+    onUnlinkBill: (() -> Unit)? = null,
     onCreateAccount: (
         (
             name: String,
@@ -1922,6 +1926,84 @@ private fun InteractiveReceiptSheet(
                                 }
                             }
 
+                            // 3c) Bill Reminder Match / Paid Link Card in Edit Mode
+                            if (linkedBillSummaryLabel != null || (matchingBillLabel != null && onLinkMatchingBill != null)) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("edit_tx_bill_link_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (linkedBillSummaryLabel != null) Icons.Default.Check else Icons.Default.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (linkedBillSummaryLabel != null) "Bill Marked Paid" else "Matches Bill Reminder",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                            Text(
+                                                text = linkedBillSummaryLabel ?: matchingBillLabel.orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                        if (linkedBillSummaryLabel != null && onUnlinkBill != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    performHaptic()
+                                                    onUnlinkBill()
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("edit_tx_unlink_bill_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.LinkOff,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Unlink")
+                                            }
+                                        } else if (onLinkMatchingBill != null) {
+                                            Button(
+                                                onClick = {
+                                                    performHaptic()
+                                                    onLinkMatchingBill()
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("edit_tx_link_bill_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Link,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Link & Done")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // 4) Collapsible "Show More" button housing all secondary edit fields
                             Spacer(modifier = Modifier.height(12.dp))
                             FilledTonalButton(
@@ -2612,6 +2694,28 @@ fun EditTransactionDialog(
         }
     }
 
+    val savedBillReminders by LocalAccountSessionManager.billReminders.collectAsStateWithLifecycle()
+    val currentBillCycleKey = remember { com.example.ui.viewmodel.BillReminderMatcher.currentCycleKey() }
+    val linkedPaidBill = remember(transaction.id, savedBillReminders, currentBillCycleKey) {
+        if (transaction.id.isBlank()) {
+            null
+        } else {
+            savedBillReminders.firstOrNull { bill ->
+                bill.isPaidForCycle(currentBillCycleKey) && bill.linkedTransactionId == transaction.id
+            }
+        }
+    }
+    val matchingUnpaidBill = remember(transaction, savedBillReminders, linkedPaidBill) {
+        if (linkedPaidBill != null) {
+            null
+        } else {
+            com.example.ui.viewmodel.BillReminderMatcher.findMatchingUnpaidBillForTransaction(
+                tx = transaction,
+                reminders = savedBillReminders
+            )
+        }
+    }
+
     InteractiveReceiptSheet(
         initialTitle = transaction.title,
         initialAmountText = initialAmt,
@@ -2619,7 +2723,7 @@ fun EditTransactionDialog(
         initialCategory = transaction.category,
         initialPaymentMode = transaction.paymentMode,
         initialAccountName = transaction.accountName,
-        initialTagsInput = transaction.tags.joinToString(", "),
+        initialTagsInput = ExpenseTransaction.sanitizeTags(transaction.tags).joinToString(" "),
         initialNotes = SmsInboxReader.stripEmbeddedSmsFromNotes(transaction.notes),
         initialIsShared = transaction.visibility == "SHARED" && hasHousehold,
         initialIsExcludedFromExpense = transaction.isExcludedFromExpense,
@@ -2642,6 +2746,26 @@ fun EditTransactionDialog(
         canLinkRefund = canLinkRefund,
         onLinkRefund = onLinkRefund,
         onUnlinkRefund = onUnlinkRefund,
+        linkedBillSummaryLabel = linkedPaidBill?.let { "${it.title} · Paid for this month" },
+        matchingBillLabel = matchingUnpaidBill?.let { bill ->
+            val amtText = if (bill.amount > 0.0) " · ${formatCurrency(bill.amount, currencySymbol)}" else ""
+            "${bill.title}$amtText · Due Day ${bill.dueDayOfMonth}"
+        },
+        onLinkMatchingBill = matchingUnpaidBill?.let { bill ->
+            {
+                LocalAccountSessionManager.linkTransactionAndMarkBillPaid(
+                    context = context,
+                    reminder = bill,
+                    transaction = transaction,
+                    cycleKey = currentBillCycleKey
+                )
+            }
+        },
+        onUnlinkBill = linkedPaidBill?.let { bill ->
+            {
+                LocalAccountSessionManager.markBillUnpaid(context, bill.id)
+            }
+        },
         onCreateAccount = onCreateAccount,
         onDismiss = onDismiss,
         onSaveExcluded = onSaveExcluded,

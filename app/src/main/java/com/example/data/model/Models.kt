@@ -74,6 +74,36 @@ data class ExpenseTransaction(
             linkedRawSmsMessages.isNotEmpty() ||
             tags.any { it.equals("linked-duplicate", ignoreCase = true) } ||
             notes.contains("[Linked Duplicate:", ignoreCase = true)
+
+    companion object {
+        private val IGNORED_SYSTEM_TAGS = setOf(
+            "sms-auto",
+            "sms_auto",
+            "mock-data",
+            "mock_data",
+            "mock-sample",
+            "mock_sample",
+            "mock-family",
+            "mock_family"
+        )
+
+        fun isIgnoredSystemTag(rawTag: String): Boolean {
+            val normalized = rawTag.trim().removePrefix("#").lowercase()
+            return normalized in IGNORED_SYSTEM_TAGS
+        }
+
+        fun sanitizeTags(
+            tags: Iterable<String>,
+            maxTags: Int = 10,
+            maxTagLength: Int = 40
+        ): List<String> {
+            return tags
+                .map { it.trim().removePrefix("#").take(maxTagLength) }
+                .filter { it.isNotBlank() && !isIgnoredSystemTag(it) }
+                .distinctBy { it.lowercase() }
+                .take(maxTags)
+        }
+    }
 }
 
 @IgnoreExtraProperties
@@ -635,12 +665,26 @@ data class StabilityDiagnosticEntry(
 data class BillReminder(
     val id: String = "",
     val title: String = "",
+    val merchantName: String = "",
     val amount: Double = 0.0,
     val dueDayOfMonth: Int = 1,
     val category: String = "Bills & Utilities",
     val accountName: String = "",
-    val isPaidCurrentCycle: Boolean = false
-)
+    val isPaidCurrentCycle: Boolean = false,
+    val paidCycleKey: String = "",
+    val linkedTransactionId: String = "",
+    val linkedTransactionTitle: String = "",
+    val linkedTransactionAmount: Double = 0.0,
+    val linkedTransactionDateMillis: Long = 0L,
+    val paidAtMillis: Long = 0L
+) {
+    fun isPaidForCycle(cycleKey: String): Boolean {
+        return when {
+            paidCycleKey.isNotBlank() -> paidCycleKey.equals(cycleKey, ignoreCase = true)
+            else -> isPaidCurrentCycle
+        }
+    }
+}
 
 object ExpenseCategories {
     val INCOME_CATEGORIES = listOf(

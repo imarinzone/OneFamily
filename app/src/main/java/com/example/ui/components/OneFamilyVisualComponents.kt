@@ -1771,6 +1771,8 @@ fun MonthPeriodSelectorBar(
         label = "gesture_bar_drag_offset"
     )
 
+    val canStepPrevious = activePeriod > YearMonthPeriod.MIN_HISTORY_PERIOD
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1784,7 +1786,7 @@ fun MonthPeriodSelectorBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(activePeriod) {
+                .pointerInput(activePeriod, canStepPrevious) {
                     detectHorizontalDragGestures(
                         onDragStart = { dragAccumulated = 0f },
                         onHorizontalDrag = { change, dragAmount ->
@@ -1794,7 +1796,7 @@ fun MonthPeriodSelectorBar(
                         onDragCancel = { dragAccumulated = 0f },
                         onDragEnd = {
                             val swipeThreshold = barWidthPx * 0.10f
-                            if (dragAccumulated > swipeThreshold) {
+                            if (dragAccumulated > swipeThreshold && canStepPrevious) {
                                 performHaptic()
                                 onStepMonth(-1)
                             } else if (dragAccumulated < -swipeThreshold) {
@@ -1807,7 +1809,7 @@ fun MonthPeriodSelectorBar(
                 }
                 .testTag("top_month_switcher_bar")
         ) {
-            val prevPeriod = activePeriod.previousMonth()
+            val prevPeriod = activePeriod.previousMonth().clampToMinHistory()
             val nextPeriod = activePeriod.nextMonth()
             val topYearLabel = if (selectedDateRangePreset == DateRangePreset.MONTH) {
                 activePeriod.year.toString()
@@ -1831,13 +1833,14 @@ fun MonthPeriodSelectorBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left: Stationary Previous Arrow + Text-Only Animated Period
+                    // Left: Stationary Previous Arrow + Text-Only Animated Period (clamped at Jan 2000)
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable {
+                            .alpha(if (canStepPrevious) 1f else 0.35f)
+                            .clickable(enabled = canStepPrevious) {
                                 performHaptic()
                                 onStepMonth(-1)
                             }
@@ -2823,7 +2826,7 @@ private fun AccountSummaryCard(
  * progressive swipe physics with threshold icon bounce and haptic ticks.
  */
 fun deriveTransactionDisplayTags(expense: ExpenseTransaction): List<String> {
-    val explicit = expense.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }
+    val explicit = ExpenseTransaction.sanitizeTags(expense.tags)
     if (explicit.isNotEmpty()) return explicit
     val mode = expense.paymentMode.trim().uppercase()
     val titleLower = expense.title.lowercase()

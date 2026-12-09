@@ -86,7 +86,7 @@ object CsvTransactionExporter {
                     scopeLabel,
                     tx.userName.ifBlank { "Me" },
                     tx.referenceNumber,
-                    tx.tags.filterNot { it == "sms-auto" || it == "mock-sample" }.joinToString("; ")
+                    ExpenseTransaction.sanitizeTags(tx.tags).joinToString("; ")
                 )
                 sb.append(row.joinToString(",") { escapeCsvField(it) }).append("\n")
             }

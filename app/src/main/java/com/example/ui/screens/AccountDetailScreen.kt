@@ -201,6 +201,17 @@ fun AccountDetailScreen(
         ((YearMonthPeriod.MIN_HISTORY_YEAR - currentMonthPeriod.year) * 12 +
             (java.util.Calendar.JANUARY - currentMonthPeriod.month)).coerceAtMost(0)
     }
+    val anchorCycleYearMonth = remember(account.billingCycleDay, referenceMillis) {
+        AccountLimitPeriodUtils.computeBillingCycleStartYearMonth(
+            billingCycleDay = account.billingCycleDay,
+            referenceMillis = referenceMillis
+        )
+    }
+    val minCycleOffset = remember(anchorCycleYearMonth) {
+        val (anchorYear, anchorMonth) = anchorCycleYearMonth
+        ((YearMonthPeriod.MIN_HISTORY_YEAR - anchorYear) * 12 +
+            (java.util.Calendar.JANUARY - anchorMonth)).coerceAtMost(0)
+    }
     fun shiftMonthPeriod(base: YearMonthPeriod, offset: Int): YearMonthPeriod {
         val totalMonths = (base.year * 12 + base.month + offset)
             .coerceAtLeast(YearMonthPeriod.MIN_HISTORY_YEAR * 12 + java.util.Calendar.JANUARY)
@@ -304,7 +315,7 @@ fun AccountDetailScreen(
         )
     }
 
-    // Build full monthly bar series from Jan 2000 (smooth LazyRow) or 6 billing cycles
+    // Build full bar series from Jan 2000 (smooth LazyRow) for BOTH Monthly and Billing Cycle modes
     val graphBars = remember(
         historyTransactions,
         periodMode,
@@ -312,31 +323,57 @@ fun AccountDetailScreen(
         selectedCycleOffset,
         account.billingCycleDay,
         referenceMillis,
-        minMonthOffset
+        minMonthOffset,
+        minCycleOffset,
+        anchorCycleYearMonth
     ) {
         if (periodMode == AccountDetailPeriodMode.BILLING_CYCLE) {
-            val anchorOffset = maxOf(0, selectedCycleOffset)
-            val windowOffsets = ((anchorOffset - 5)..anchorOffset).toList()
-            windowOffsets.map { off ->
-                val bounds = AccountLimitPeriodUtils.computeBillingCycleBoundsForOffset(
-                    billingCycleDay = account.billingCycleDay,
-                    cycleOffset = off,
-                    referenceMillis = referenceMillis
+            val cycleDay = account.billingCycleDay.coerceIn(1, 31)
+            val (anchorYear, anchorMonth) = anchorCycleYearMonth
+            val spentByCycleYm = HashMap<YearMonthPeriod, Double>()
+            val incomeByCycleYm = HashMap<YearMonthPeriod, Double>()
+            historyTransactions.forEach { tx ->
+                if (tx.isExcludedFromExpense) return@forEach
+                val (cy, cm) = AccountLimitPeriodUtils.computeBillingCycleStartYearMonth(
+                    billingCycleDay = cycleDay,
+                    referenceMillis = tx.transactionDateMillis
                 )
-                val txsInPeriod = historyTransactions.filter { it.transactionDateMillis in bounds.first..bounds.second }
-                AccountGraphBar(
-                    key = "cycle_$off",
-                    label = AccountLimitPeriodUtils.formatBillingCycleShortStart(
-                        billingCycleDay = account.billingCycleDay,
-                        cycleOffset = off,
-                        referenceMillis = referenceMillis
-                    ),
-                    spent = txsInPeriod.filter { !isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.effectiveExpenseAmount() },
-                    income = txsInPeriod.filter { isIncomeTx(it) && !it.isExcludedFromExpense }.sumOf { it.amount },
-                    isSelected = off == selectedCycleOffset,
-                    onClick = { selectedCycleOffset = off }
+                val cym = YearMonthPeriod(year = cy, month = cm)
+                if (cym < YearMonthPeriod.MIN_HISTORY_PERIOD) return@forEach
+                if (isIncomeTx(tx)) {
+                    incomeByCycleYm[cym] = (incomeByCycleYm[cym] ?: 0.0) + tx.amount
+                } else {
+                    spentByCycleYm[cym] = (spentByCycleYm[cym] ?: 0.0) + tx.effectiveExpenseAmount()
+                }
+            }
+            val endOffset = maxOf(0, selectedCycleOffset)
+            val clampedSelectedOffset = selectedCycleOffset.coerceAtLeast(minCycleOffset)
+            val anchorTotalMonths = anchorYear * 12 + anchorMonth
+            val result = ArrayList<AccountGraphBar>((endOffset - minCycleOffset + 1).coerceAtLeast(1))
+            for (off in minCycleOffset..endOffset) {
+                val totalMonths = anchorTotalMonths + off
+                val cYear = totalMonths / 12
+                val cMonth = totalMonths % 12
+                val cym = YearMonthPeriod(year = cYear, month = cMonth)
+                val effDay = minOf(cycleDay, daysInCalendarMonth(cYear, cMonth))
+                val shortYr = if (cMonth == java.util.Calendar.JANUARY || off == clampedSelectedOffset) {
+                    cYear.toString()
+                } else {
+                    "'%02d".format(cYear % 100)
+                }
+                result.add(
+                    AccountGraphBar(
+                        key = "cycle_${cYear}_${cMonth}",
+                        label = "%02d %s".format(effDay, cym.formatShortMonth()),
+                        subLabel = shortYr,
+                        spent = spentByCycleYm[cym] ?: 0.0,
+                        income = incomeByCycleYm[cym] ?: 0.0,
+                        isSelected = off == clampedSelectedOffset,
+                        onClick = { selectedCycleOffset = off }
+                    )
                 )
             }
+            result
         } else {
             val spentByYm = HashMap<YearMonthPeriod, Double>()
             val incomeByYm = HashMap<YearMonthPeriod, Double>()
@@ -781,13 +818,16 @@ fun AccountDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val canStepPrevious = periodMode == AccountDetailPeriodMode.BILLING_CYCLE ||
+                        val canStepPrevious = if (periodMode == AccountDetailPeriodMode.BILLING_CYCLE) {
+                            selectedCycleOffset > minCycleOffset
+                        } else {
                             selectedMonthOffset > minMonthOffset
+                        }
                         IconButton(
                             onClick = {
                                 performHaptic()
                                 if (periodMode == AccountDetailPeriodMode.BILLING_CYCLE) {
-                                    selectedCycleOffset -= 1
+                                    selectedCycleOffset = (selectedCycleOffset - 1).coerceAtLeast(minCycleOffset)
                                 } else {
                                     selectedMonthOffset = (selectedMonthOffset - 1).coerceAtLeast(minMonthOffset)
                                 }
@@ -916,7 +956,7 @@ fun AccountDetailScreen(
                             )
                             Text(
                                 text = if (periodMode == AccountDetailPeriodMode.BILLING_CYCLE) {
-                                    "Last 6 billing cycles • tap bar to switch"
+                                    "Billing cycles from Jan 2000 • scroll & tap bar"
                                 } else {
                                     "Monthly from Jan 2000 • scroll & tap bar"
                                 },
@@ -954,21 +994,31 @@ fun AccountDetailScreen(
                         }
                     }
 
-                    // Smooth LazyRow Interactive Period Bar Strip (supports Jan 2000..present smoothly)
-                    val initialSelectedIndex = remember(periodMode, graphBars.size) {
+                    // Smooth LazyRow Interactive Period Bar Strip (supports Jan 2000..present smoothly in both modes)
+                    val selectedBarIdx = remember(graphBars) {
                         graphBars.indexOfFirst { it.isSelected }.takeIf { it >= 0 }
                             ?: (graphBars.size - 1).coerceAtLeast(0)
                     }
+                    val selectedBarKey = graphBars.getOrNull(selectedBarIdx)?.key
                     val barListState = rememberLazyListState(
-                        initialFirstVisibleItemIndex = (initialSelectedIndex - 3).coerceAtLeast(0)
+                        initialFirstVisibleItemIndex = (selectedBarIdx - 4).coerceAtLeast(0)
                     )
+                    var lastScrolledBarKey by remember(periodMode) { mutableStateOf<String?>(null) }
                     val maxBarSpend = remember(graphBars) {
                         (graphBars.maxOfOrNull { it.spent } ?: 1.0).coerceAtLeast(1.0)
                     }
-                    LaunchedEffect(periodMode, graphBars.size) {
-                        val selectedIdx = graphBars.indexOfFirst { it.isSelected }.takeIf { it >= 0 }
-                            ?: (graphBars.size - 1).coerceAtLeast(0)
-                        barListState.scrollToItem((selectedIdx - 3).coerceAtLeast(0))
+                    LaunchedEffect(periodMode, selectedBarKey, graphBars.size) {
+                        if (graphBars.isEmpty()) return@LaunchedEffect
+                        if (lastScrolledBarKey == null) {
+                            barListState.scrollToItem((selectedBarIdx - 4).coerceAtLeast(0))
+                            lastScrolledBarKey = selectedBarKey
+                        } else if (selectedBarKey != lastScrolledBarKey) {
+                            val visibleIndices = barListState.layoutInfo.visibleItemsInfo.map { it.index }
+                            if (selectedBarIdx !in visibleIndices) {
+                                barListState.animateScrollToItem((selectedBarIdx - 2).coerceAtLeast(0))
+                            }
+                            lastScrolledBarKey = selectedBarKey
+                        }
                     }
                     LazyRow(
                         state = barListState,
@@ -1577,4 +1627,13 @@ private fun MetricTile(
             )
         }
     }
+}
+
+private fun daysInCalendarMonth(year: Int, zeroBasedMonth: Int): Int = when (zeroBasedMonth) {
+    java.util.Calendar.FEBRUARY -> if ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)) 29 else 28
+    java.util.Calendar.APRIL,
+    java.util.Calendar.JUNE,
+    java.util.Calendar.SEPTEMBER,
+    java.util.Calendar.NOVEMBER -> 30
+    else -> 31
 }
