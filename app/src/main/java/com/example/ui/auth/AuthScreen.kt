@@ -467,18 +467,6 @@ fun AuthScreen(
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
-                ) {
-                    Text(
-                        text = "Personal & Family Paper Receipt Ledger",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -879,7 +867,7 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Symmetrical M3 Expressive Bottom Action Row (56dp Circle | Stadium CTA | 56dp Circle)
+            // M3 Expressive Bottom Action CTA
             val submitBtnColor by animateColorAsState(
                 targetValue = if (isCreateAccountMode) {
                     MaterialTheme.colorScheme.tertiary
@@ -899,68 +887,43 @@ fun AuthScreen(
                 label = "auth_submit_txt_color"
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Button(
+                onClick = performUsernameSubmit,
+                enabled = !isLoading,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = submitBtnColor,
+                    contentColor = submitTextColor
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .testTag("username_sign_in_button")
             ) {
-                Button(
-                    onClick = performUsernameSubmit,
-                    enabled = !isLoading,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = submitBtnColor,
-                        contentColor = submitTextColor
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(58.dp)
-                        .testTag("username_sign_in_button")
-                ) {
-                    AnimatedContent(
-                        targetState = isCreateAccountMode,
-                        transitionSpec = {
-                            if (targetState) {
-                                (slideInHorizontally { it / 2 } + fadeIn())
-                                    .togetherWith(slideOutHorizontally { -it / 2 } + fadeOut())
-                            } else {
-                                (slideInHorizontally { -it / 2 } + fadeIn())
-                                    .togetherWith(slideOutHorizontally { it / 2 } + fadeOut())
-                            }
-                        },
-                        label = "auth_submit_label_shift"
-                    ) { createMode ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (createMode) "Join Home" else "Enter Home",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                AnimatedContent(
+                    targetState = isCreateAccountMode,
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInHorizontally { it / 2 } + fadeIn())
+                                .togetherWith(slideOutHorizontally { -it / 2 } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it / 2 } + fadeIn())
+                                .togetherWith(slideOutHorizontally { it / 2 } + fadeOut())
                         }
-                    }
-                }
-
-                Surface(
-                    onClick = triggerGoogleSignIn,
-                    enabled = !isLoading,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .testTag("auth_quick_google_circle_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    },
+                    label = "auth_submit_label_shift"
+                ) { createMode ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (createMode) "Join Home" else "Enter Home",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Icon(
-                            imageVector = Icons.Outlined.AccountCircle,
-                            contentDescription = "Google Sign In",
-                            modifier = Modifier.size(22.dp)
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

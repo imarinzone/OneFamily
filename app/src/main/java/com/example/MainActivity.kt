@@ -579,6 +579,10 @@ fun OneFamilyMainShell(
         viewModel.evaluateCreditCardLimitNotifications(context)
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grantMap ->
@@ -661,6 +665,11 @@ fun OneFamilyMainShell(
         hasReadSmsPermission = hasReadSms
         if (hasReadSms) {
             smsPermissionWarning = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
             viewModel.scanDeviceSmsInbox(
                 context = context,
                 silentIfEmpty = false,
@@ -700,6 +709,11 @@ fun OneFamilyMainShell(
         hasReadSmsPermission = hasReadSms
         if (hasReadSms) {
             smsPermissionWarning = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
             pendingForceFullSmsResync = false
             viewModel.scanDeviceSmsInbox(
                 context = context,
@@ -1371,12 +1385,14 @@ fun OneFamilyMainShell(
     }
 
     val activeHasHousehold = uiState.householdFeatureEnabled && uiState.household != null
+    val hasAddedHousehold = uiState.joinedHousehold != null || activeHasHousehold
+    val defaultSharedNewTx = hasAddedHousehold && uiState.defaultTransactionsToFamily
 
     if (showAddTransactionDialog) {
         var pendingAddExcluded by remember { mutableStateOf(false) }
         AddTransactionDialog(
-            hasHousehold = activeHasHousehold,
-            defaultShared = activeHasHousehold && uiState.selectedScope != BudgetScope.PERSONAL_ONLY,
+            hasHousehold = hasAddedHousehold,
+            defaultShared = defaultSharedNewTx,
             accounts = uiState.accounts,
             availableCategories = uiState.availableCategories,
             currencySymbol = currency,
@@ -1462,7 +1478,7 @@ fun OneFamilyMainShell(
 
         EditTransactionDialog(
             transaction = txToEdit,
-            hasHousehold = activeHasHousehold,
+            hasHousehold = hasAddedHousehold,
             accounts = uiState.accounts,
             availableCategories = uiState.availableCategories,
             currencySymbol = currency,

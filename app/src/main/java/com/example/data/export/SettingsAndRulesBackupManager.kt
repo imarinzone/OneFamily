@@ -50,6 +50,7 @@ data class SettingsAndRulesBackupPayload(
     // General & Household & SMS Sync
     val preferredCurrency: String = "₹",
     val householdFeatureEnabled: Boolean = false,
+    val defaultTransactionsToFamily: Boolean = true,
     val smsSyncPeriodOption: SmsSyncPeriodOption = SmsSyncPeriodOption.ALL_TIME,
     val smsSyncCustomStartMillis: Long? = null,
     val smsSyncCustomEndMillis: Long? = null,
@@ -115,6 +116,7 @@ object SettingsAndRulesBackupManager {
             wallpaperSettings = LocalAccountSessionManager.wallpaperSettings.value,
             preferredCurrency = preferredCurrency.trim().ifBlank { "₹" },
             householdFeatureEnabled = LocalAccountSessionManager.householdFeatureEnabled.value,
+            defaultTransactionsToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value,
             smsSyncPeriodOption = smsSyncPeriodOption,
             smsSyncCustomStartMillis = smsSyncCustomRange?.first,
             smsSyncCustomEndMillis = smsSyncCustomRange?.second,
@@ -164,6 +166,7 @@ object SettingsAndRulesBackupManager {
             JSONObject().apply {
                 put("preferredCurrency", payload.preferredCurrency)
                 put("householdFeatureEnabled", payload.householdFeatureEnabled)
+                put("defaultTransactionsToFamily", payload.defaultTransactionsToFamily)
                 put("smsSyncPeriodOption", payload.smsSyncPeriodOption.name)
                 if (payload.smsSyncCustomStartMillis != null && payload.smsSyncCustomEndMillis != null) {
                     put("smsSyncCustomStartMillis", payload.smsSyncCustomStartMillis)
@@ -471,6 +474,7 @@ object SettingsAndRulesBackupManager {
             wallpaperSettings = wallpaper,
             preferredCurrency = genObj.optString("preferredCurrency", "₹").trim().take(6).ifBlank { "₹" },
             householdFeatureEnabled = genObj.optBoolean("householdFeatureEnabled", false),
+            defaultTransactionsToFamily = genObj.optBoolean("defaultTransactionsToFamily", true),
             smsSyncPeriodOption = runCatching {
                 SmsSyncPeriodOption.valueOf(
                     genObj.optString("smsSyncPeriodOption", SmsSyncPeriodOption.ALL_TIME.name)
@@ -516,6 +520,7 @@ object SettingsAndRulesBackupManager {
 
         // 2. Household toggle & Notifications & Advanced
         LocalAccountSessionManager.setHouseholdFeatureEnabled(context, payload.householdFeatureEnabled)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(context, payload.defaultTransactionsToFamily)
         LocalAccountSessionManager.setFcmPushSettings(context, payload.fcmPushSettings)
         LocalAccountSessionManager.setCrashlyticsSettings(context, payload.crashlyticsSettings)
         LocalAccountSessionManager.setExpertFeatureFlags(context, payload.expertFeatureFlags)

@@ -132,6 +132,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -828,21 +829,17 @@ private fun InteractiveReceiptSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    ),
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onDismiss() })
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedModalSheetContainer(
                     modifier = Modifier
                         .fillMaxWidth(0.94f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { /* consume taps inside sheet */ })
+                        }
                 ) {
                     Column(
                         modifier = Modifier
@@ -1695,7 +1692,7 @@ private fun InteractiveReceiptSheet(
                             }
                         }
 
-                        if (hasHousehold) {
+                        if (hasHousehold && !isEditMode) {
                             Spacer(modifier = Modifier.height(10.dp))
                             renderPersonalFamilyToggle()
                         }
@@ -2063,6 +2060,10 @@ private fun InteractiveReceiptSheet(
                                     )
 
                                     renderTypeSegmentedRow()
+
+                                    if (hasHousehold) {
+                                        renderPersonalFamilyToggle()
+                                    }
 
                                     renderSecondaryToolsRow()
 
@@ -5282,95 +5283,104 @@ fun FirstTimeSmsSyncScreen(
                                             .testTag("sms_sync_period_selector"),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        val isCustomSelected = selectedPeriodOption == SmsSyncPeriodOption.CUSTOM
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            val isAllSelected = selectedPeriodOption != SmsSyncPeriodOption.CUSTOM
-                                            val isCustomSelected = selectedPeriodOption == SmsSyncPeriodOption.CUSTOM
-
-                                            if (isAllSelected) {
-                                                Button(
-                                                    onClick = {
-                                                        performHaptic()
-                                                        onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
-                                                    },
-                                                    shape = RoundedCornerShape(50),
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .height(48.dp)
-                                                        .testTag("sms_period_chip_all_time")
+                                                        .heightIn(min = 48.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            performHaptic()
+                                                            onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
+                                                        }
+                                                        .padding(horizontal = 8.dp)
+                                                        .testTag("sms_period_chip_all_time"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.DoneAll,
                                                         contentDescription = null,
+                                                        tint = if (!isCustomSelected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
                                                         modifier = Modifier.size(18.dp)
                                                     )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("All", fontWeight = FontWeight.Bold)
-                                                }
-                                            } else {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        performHaptic()
-                                                        onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
-                                                    },
-                                                    shape = RoundedCornerShape(50),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(48.dp)
-                                                        .testTag("sms_period_chip_all_time")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.DoneAll,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
+                                                    Text(
+                                                        text = "All",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = if (!isCustomSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (!isCustomSelected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        maxLines = 1
                                                     )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("All", fontWeight = FontWeight.SemiBold)
                                                 }
-                                            }
 
-                                            if (isCustomSelected) {
-                                                Button(
-                                                    onClick = {
+                                                Switch(
+                                                    checked = isCustomSelected,
+                                                    onCheckedChange = { wantCustom ->
                                                         performHaptic()
-                                                        showCustomRangePicker = true
+                                                        if (wantCustom) {
+                                                            showCustomRangePicker = true
+                                                        } else {
+                                                            onSelectPeriodOption(SmsSyncPeriodOption.ALL_TIME)
+                                                        }
                                                     },
-                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier.testTag("sms_period_all_custom_switch")
+                                                )
+
+                                                Row(
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .height(48.dp)
-                                                        .testTag("sms_period_chip_custom")
+                                                        .heightIn(min = 48.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            performHaptic()
+                                                            showCustomRangePicker = true
+                                                        }
+                                                        .padding(horizontal = 8.dp)
+                                                        .testTag("sms_period_chip_custom"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                                                 ) {
+                                                    Text(
+                                                        text = "Custom",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = if (isCustomSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isCustomSelected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        maxLines = 1
+                                                    )
                                                     Icon(
                                                         imageVector = Icons.Default.CalendarMonth,
                                                         contentDescription = null,
+                                                        tint = if (isCustomSelected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
                                                         modifier = Modifier.size(18.dp)
                                                     )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Custom", fontWeight = FontWeight.Bold)
-                                                }
-                                            } else {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        performHaptic()
-                                                        showCustomRangePicker = true
-                                                    },
-                                                    shape = RoundedCornerShape(50),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(48.dp)
-                                                        .testTag("sms_period_chip_custom")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.CalendarMonth,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Custom", fontWeight = FontWeight.SemiBold)
                                                 }
                                             }
                                         }

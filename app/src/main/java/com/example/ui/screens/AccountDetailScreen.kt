@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -68,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1004,9 +1008,28 @@ fun AccountDetailScreen(
                         initialFirstVisibleItemIndex = (selectedBarIdx - 4).coerceAtLeast(0)
                     )
                     var lastScrolledBarKey by remember(periodMode) { mutableStateOf<String?>(null) }
-                    val maxBarSpend = remember(graphBars) {
-                        (graphBars.maxOfOrNull { it.spent } ?: 1.0).coerceAtLeast(1.0)
+                    val visibleMaxBarSpend by remember(graphBars, selectedBarIdx) {
+                        derivedStateOf {
+                            val visibleItems = barListState.layoutInfo.visibleItemsInfo
+                            val visibleBars = if (visibleItems.isNotEmpty()) {
+                                visibleItems.mapNotNull { info -> graphBars.getOrNull(info.index) }
+                            } else {
+                                val startIdx = (selectedBarIdx - 4).coerceAtLeast(0)
+                                val endIdx = (startIdx + 6).coerceAtMost(graphBars.size)
+                                if (startIdx < endIdx) graphBars.subList(startIdx, endIdx) else graphBars
+                            }.ifEmpty { graphBars }
+                            (visibleBars.maxOfOrNull { it.spent } ?: 1.0).coerceAtLeast(1.0)
+                        }
                     }
+                    val animatedMaxBarSpend by animateFloatAsState(
+                        targetValue = visibleMaxBarSpend.toFloat(),
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "account_detail_bar_visible_max"
+                    )
+                    val maxBarSpend = animatedMaxBarSpend.toDouble().coerceAtLeast(1.0)
                     LaunchedEffect(periodMode, selectedBarKey, graphBars.size) {
                         if (graphBars.isEmpty()) return@LaunchedEffect
                         if (lastScrolledBarKey == null) {

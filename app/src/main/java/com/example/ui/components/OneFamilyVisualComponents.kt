@@ -135,6 +135,7 @@ import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -2399,16 +2400,6 @@ fun MonthlyBarGraph(
     val performHaptic = rememberAppHapticPerformer()
     val hasOverallBudget = overallBudget > 0.0
     val hasIncome = remember(bars) { bars.any { it.incomeTotal > 0.0 } }
-    val maxReference = remember(bars, overallBudget, hasOverallBudget, hasIncome) {
-        val maxExpense = bars.maxOfOrNull { it.expenseTotal }?.coerceAtLeast(1.0) ?: 1.0
-        val maxIncome = bars.maxOfOrNull { it.incomeTotal } ?: 0.0
-        maxOf(
-            maxExpense,
-            if (hasOverallBudget) overallBudget * 1.15 else 0.0,
-            if (hasIncome) maxIncome * 1.12 else 0.0,
-            1.0
-        )
-    }
 
     val selectedIndex = remember(bars) {
         bars.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: (bars.size - 1).coerceAtLeast(0)
@@ -2426,6 +2417,36 @@ fun MonthlyBarGraph(
         initialFirstVisibleItemIndex = (selectedIndex - 4).coerceAtLeast(0)
     )
     var lastScrolledPeriod by remember { mutableStateOf<YearMonthPeriod?>(null) }
+
+    val visibleMaxReference by remember(bars, overallBudget, hasOverallBudget, hasIncome, selectedIndex) {
+        derivedStateOf {
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val visibleBars = if (visibleItems.isNotEmpty()) {
+                visibleItems.mapNotNull { info -> bars.getOrNull(info.index) }
+            } else {
+                val startIdx = (selectedIndex - 4).coerceAtLeast(0)
+                val endIdx = (startIdx + 6).coerceAtMost(bars.size)
+                if (startIdx < endIdx) bars.subList(startIdx, endIdx) else bars
+            }.ifEmpty { bars }
+            val maxExpense = visibleBars.maxOfOrNull { it.expenseTotal }?.coerceAtLeast(1.0) ?: 1.0
+            val maxIncome = visibleBars.maxOfOrNull { it.incomeTotal } ?: 0.0
+            maxOf(
+                maxExpense,
+                if (hasOverallBudget) overallBudget * 1.15 else 0.0,
+                if (hasIncome) maxIncome * 1.12 else 0.0,
+                1.0
+            )
+        }
+    }
+    val animatedMaxReference by animateFloatAsState(
+        targetValue = visibleMaxReference.toFloat(),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "monthly_bar_graph_visible_max"
+    )
+    val maxReference = animatedMaxReference.toDouble().coerceAtLeast(1.0)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2590,6 +2611,28 @@ fun MonthlyBarGraph(
                     }
                 }
 
+                if (hasIncome && selectedIncomeDisplay > 0.0) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("salary_income_trend_canvas")
+                    ) {
+                        val bottomLabelReservePx = (dimens.itemSpacing * 1.05f + 32.dp).toPx()
+                        val maxBarAreaPx = maxBarHeight.toPx()
+                        val barBottomY = (size.height - bottomLabelReservePx).coerceAtLeast(maxBarAreaPx)
+                        val incomeFraction = (selectedIncomeDisplay / maxReference).toFloat().coerceIn(0.08f, 1f)
+                        val incomeY = (barBottomY - maxBarAreaPx * incomeFraction)
+                            .coerceIn(8.dp.toPx(), barBottomY - 4.dp.toPx())
+                        drawLine(
+                            color = PersonalBadgeTeal.copy(alpha = 0.65f),
+                            start = Offset(4.dp.toPx(), incomeY),
+                            end = Offset(size.width - 4.dp.toPx(), incomeY),
+                            strokeWidth = 1.6.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                        )
+                    }
+                }
+
                 LazyRow(
                     state = listState,
                     modifier = Modifier
@@ -2691,6 +2734,7 @@ fun MonthlyBarGraph(
                                         .height((maxBarHeight * expFraction).coerceAtLeast(8.dp))
                                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
                                         .background(expBarColor)
+                                        .testTag("month_expense_bar_${bar.period.year}_${bar.period.month}")
                                 )
                                 if (bar.incomeTotal > 0.0) {
                                     Box(
@@ -5333,9 +5377,29 @@ fun AxioMonthlySpendBarStrip(
         initialFirstVisibleItemIndex = (selectedIdx - 4).coerceAtLeast(0)
     )
     var lastScrolledPeriod by remember { mutableStateOf<YearMonthPeriod?>(null) }
-    val maxMetric = remember(bars, useIncomeBars) {
-        (bars.maxOfOrNull { if (useIncomeBars) it.incomeTotal else it.expenseTotal } ?: 1.0).coerceAtLeast(1.0)
+    val visibleMaxMetric by remember(bars, useIncomeBars, selectedIdx) {
+        derivedStateOf {
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            val visibleBars = if (visibleItems.isNotEmpty()) {
+                visibleItems.mapNotNull { info -> bars.getOrNull(info.index) }
+            } else {
+                val startIdx = (selectedIdx - 4).coerceAtLeast(0)
+                val endIdx = (startIdx + 6).coerceAtMost(bars.size)
+                if (startIdx < endIdx) bars.subList(startIdx, endIdx) else bars
+            }.ifEmpty { bars }
+            (visibleBars.maxOfOrNull { if (useIncomeBars) it.incomeTotal else it.expenseTotal } ?: 1.0)
+                .coerceAtLeast(1.0)
+        }
     }
+    val animatedMaxMetric by animateFloatAsState(
+        targetValue = visibleMaxMetric.toFloat(),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "axio_bar_strip_visible_max"
+    )
+    val maxMetric = animatedMaxMetric.toDouble().coerceAtLeast(1.0)
     val barColor = if (useIncomeBars) BudgetSafeGreen else MaterialTheme.colorScheme.primary
 
     LaunchedEffect(selectedPeriod, bars.size) {
@@ -5426,6 +5490,7 @@ fun AxioMonthlySpendBarStrip(
                                 barColor.copy(alpha = 0.82f)
                             }
                         )
+                        .testTag("axio_month_bar_fill_${bar.period.year}_${bar.period.month}")
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(

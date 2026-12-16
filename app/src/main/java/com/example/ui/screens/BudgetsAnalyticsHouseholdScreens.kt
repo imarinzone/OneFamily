@@ -2297,7 +2297,7 @@ fun AllTransactionsScreen(
                                 ExpenseTransactionItemCard(
                                     expense = expense,
                                     currencySymbol = currency,
-                                    canTogglePrivacy = uiState.householdFeatureEnabled && uiState.household != null,
+                                    canTogglePrivacy = uiState.joinedHousehold != null || uiState.household != null,
                                     onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                     onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                     onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
@@ -2413,7 +2413,7 @@ fun AllTransactionsScreen(
                                 ExpenseTransactionItemCard(
                                     expense = expense,
                                     currencySymbol = currency,
-                                    canTogglePrivacy = uiState.householdFeatureEnabled && uiState.household != null,
+                                    canTogglePrivacy = uiState.joinedHousehold != null || uiState.household != null,
                                     onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                     onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                     onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
@@ -2627,7 +2627,7 @@ fun AllTransactionsScreen(
                             ExpenseTransactionItemCard(
                                 expense = expense,
                                 currencySymbol = currency,
-                                canTogglePrivacy = uiState.householdFeatureEnabled && uiState.household != null,
+                                canTogglePrivacy = uiState.joinedHousehold != null || uiState.household != null,
                                 onTogglePrivacy = { onToggleTransactionPrivacy(expense) },
                                 onToggleExcludeTransaction = { onToggleExcludeTransaction(expense) },
                                 onLinkDuplicate = { onLinkDuplicateTransaction(expense) },
@@ -2754,6 +2754,7 @@ fun HouseholdTabScreen(
     val crashlyticsSettings by LocalAccountSessionManager.crashlyticsSettings.collectAsStateWithLifecycle()
     val expertFeatureFlags by LocalAccountSessionManager.expertFeatureFlags.collectAsStateWithLifecycle()
     val householdFeatureEnabled by LocalAccountSessionManager.householdFeatureEnabled.collectAsStateWithLifecycle()
+    val defaultTransactionsToFamily by LocalAccountSessionManager.defaultTransactionsToFamily.collectAsStateWithLifecycle()
     val currency = uiState.activeCurrencySymbol
 
     val isDarkActive = when (currentThemeMode) {
@@ -2856,6 +2857,8 @@ fun HouseholdTabScreen(
                 isDarkActive = isDarkActive,
                 householdFeatureEnabled = householdFeatureEnabled,
                 activeHouseholdName = uiState.household?.name,
+                joinedHouseholdName = uiState.joinedHousehold?.name ?: uiState.household?.name,
+                defaultTransactionsToFamily = defaultTransactionsToFamily,
                 smsSyncPeriodOption = smsSyncPeriodOption,
                 smsSyncCustomRange = smsSyncCustomRange,
                 currency = currency,
@@ -2920,6 +2923,7 @@ fun HouseholdTabScreen(
                 smsSyncPeriodOption = smsSyncPeriodOption,
                 smsSyncCustomRange = smsSyncCustomRange,
                 smsSyncProgress = smsSyncProgress,
+                joinedHouseholdName = uiState.joinedHousehold?.name ?: uiState.household?.name,
                 onSelectSmsSyncPeriod = onSelectSmsSyncPeriod,
                 onSelectSmsSyncCustomRange = onSelectSmsSyncCustomRange,
                 onOpenCustomRangePicker = { showSmsCustomRangePicker = true },

@@ -176,6 +176,8 @@ internal fun SettingsCategoryListPage(
     isDarkActive: Boolean,
     householdFeatureEnabled: Boolean,
     activeHouseholdName: String?,
+    joinedHouseholdName: String? = activeHouseholdName,
+    defaultTransactionsToFamily: Boolean = true,
     smsSyncPeriodOption: SmsSyncPeriodOption,
     smsSyncCustomRange: Pair<Long, Long>?,
     currency: String,
@@ -220,10 +222,18 @@ internal fun SettingsCategoryListPage(
                 } else {
                     "Light theme, colors, and wallpaper"
                 }
-                SettingsCategory.FAMILY -> if (householdFeatureEnabled && !activeHouseholdName.isNullOrBlank()) {
-                    "$activeHouseholdName · Shared ledger & members"
-                } else {
-                    "Shared family ledger, invites, and budgets"
+                SettingsCategory.FAMILY -> {
+                    val displayHouseholdName = activeHouseholdName?.takeIf { it.isNotBlank() }
+                        ?: joinedHouseholdName?.takeIf { it.isNotBlank() }
+                    if (!displayHouseholdName.isNullOrBlank()) {
+                        if (defaultTransactionsToFamily) {
+                            "$displayHouseholdName · New transactions default to Family"
+                        } else {
+                            "$displayHouseholdName · New transactions default to Personal"
+                        }
+                    } else {
+                        "Shared family ledger, invites, and budgets"
+                    }
                 }
                 SettingsCategory.NOTIFICATIONS -> "Alerts, summary timings, and limit threshold"
                 SettingsCategory.SMS_SYNC -> "${smsSyncPeriodOption.formatRangeSummary(smsSyncCustomRange)} · Bank & UPI receipts"
@@ -1087,6 +1097,7 @@ internal fun FamilyHouseholdSettingsPage(
     val dimens = LocalAppDimens.current
     val context = LocalContext.current
     val performHaptic = rememberAppHapticPerformer()
+    val defaultTransactionsToFamily by LocalAccountSessionManager.defaultTransactionsToFamily.collectAsStateWithLifecycle()
 
     var newHouseholdName by remember { mutableStateOf("Our Family Home") }
     var newHouseholdLimit by remember { mutableStateOf("") }
@@ -1221,9 +1232,31 @@ internal fun FamilyHouseholdSettingsPage(
                 )
             }
 
-            val household = uiState.household
+            item {
+                val joinedName = uiState.joinedHousehold?.name ?: uiState.household?.name
+                MasterFeatureToggleBanner(
+                    title = "Default Transactions to Family",
+                    subtitle = if (!joinedName.isNullOrBlank()) {
+                        "Save new & synced transactions to '$joinedName' automatically"
+                    } else {
+                        "Save new & synced transactions to Family automatically once a family is added"
+                    },
+                    checked = defaultTransactionsToFamily,
+                    onCheckedChange = { enabled ->
+                        LocalAccountSessionManager.setDefaultTransactionsToFamily(context, enabled)
+                    },
+                    leadingIcon = Icons.Default.Groups,
+                    switchTestTag = "default_transactions_to_family_switch",
+                    modifier = Modifier
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("default_transactions_to_family_card")
+                )
+            }
 
-            if (household == null) {
+            if (householdFeatureEnabled) {
+                val household = uiState.household
+
+                if (household == null) {
                 if (uiState.pendingEmailInvites.isNotEmpty()) {
                     item {
                         Card(
@@ -1824,6 +1857,7 @@ internal fun FamilyHouseholdSettingsPage(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -2461,6 +2495,7 @@ internal fun SmsSyncSettingsPage(
     smsSyncPeriodOption: SmsSyncPeriodOption,
     smsSyncCustomRange: Pair<Long, Long>?,
     smsSyncProgress: com.example.ui.viewmodel.SmsSyncProgressState = com.example.ui.viewmodel.SmsSyncProgressState(),
+    joinedHouseholdName: String? = null,
     onSelectSmsSyncPeriod: (SmsSyncPeriodOption) -> Unit,
     onSelectSmsSyncCustomRange: ((Long, Long) -> Unit)? = null,
     onOpenCustomRangePicker: () -> Unit,
@@ -2470,7 +2505,9 @@ internal fun SmsSyncSettingsPage(
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
+    val context = LocalContext.current
     val performHaptic = rememberAppHapticPerformer()
+    val defaultTransactionsToFamily by LocalAccountSessionManager.defaultTransactionsToFamily.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsCategoryDetailHeader(title = SettingsCategory.SMS_SYNC.title, onBackClick = onBackClick)
@@ -2550,6 +2587,26 @@ internal fun SmsSyncSettingsPage(
                         )
                     }
                 }
+            }
+
+            item {
+                MasterFeatureToggleBanner(
+                    title = "Default Synced Transactions to Family",
+                    subtitle = if (!joinedHouseholdName.isNullOrBlank()) {
+                        "Auto-route synced & incoming SMS to '$joinedHouseholdName' instead of Personal"
+                    } else {
+                        "Auto-route synced & incoming SMS to Family whenever a household is added"
+                    },
+                    checked = defaultTransactionsToFamily,
+                    onCheckedChange = { enabled ->
+                        LocalAccountSessionManager.setDefaultTransactionsToFamily(context, enabled)
+                    },
+                    leadingIcon = Icons.Default.Groups,
+                    switchTestTag = "sms_sync_default_family_switch",
+                    modifier = Modifier
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("sms_sync_default_family_card")
+                )
             }
 
             item {

@@ -5618,10 +5618,10 @@ class ExampleRobolectricTest {
             switchBounds.top >= topSaveBounds.bottom
         )
 
-        // Toggle PERSONAL -> HOUSEHOLD, update amount, and submit via top Save icon button
-        composeTestRule.onNodeWithTag("transaction_shared_switch").performScrollTo().performClick()
+        // Toggle PERSONAL -> Family, update amount, and submit via top Save icon button
+        composeTestRule.onNodeWithTag("transaction_scope_family_segment").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("HOUSEHOLD").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Family").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("edit_tx_amount_input").performScrollTo().performTextReplacement("1999")
         composeTestRule.onNodeWithTag("save_edited_transaction_button").performScrollTo().performClick()
@@ -5833,9 +5833,9 @@ class ExampleRobolectricTest {
         assertTrue("Notification deep link should be consumed", consumed)
         composeTestRule.onNodeWithTag("edit_tx_amount_hero_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_tx_amount_input").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("transaction_exclude_expense_row").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("edit_tx_show_more_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("save_edited_transaction_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("transaction_exclude_expense_row").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("edit_tx_show_more_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("save_edited_transaction_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -6950,6 +6950,326 @@ class ExampleRobolectricTest {
         assertTrue(
             "Expected CustomDateRangePickerModal headline to remain single-line and compact, height=${headlineBounds.height}",
             headlineBounds.height > 0f && headlineBounds.height < 120f
+        )
+    }
+
+    @Test
+    fun `test defaultTransactionsToFamily setting routes new and synced transactions to Family when family is added and persists in Settings UI and backup`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountDataStore.ensureInitialized(app)
+        LocalAccountSessionManager.signInWithUsernamePassword(app, "test", "pass")
+        val user = LocalAccountSessionManager.getCurrentUser(app)!!
+        LocalAccountSessionManager.setHouseholdFeatureEnabled(app, false)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, true)
+
+        val repo = OneFamilyRepository(app)
+        runBlocking {
+            repo.ensureUserProfile(user.displayName, user.email)
+        }
+        val vm = OneFamilyViewModel(
+            repository = repo,
+            smsInboxReader = SmsInboxReader(app),
+            currentUserId = user.uid,
+            currentUserName = user.displayName,
+            currentUserEmail = user.email
+        )
+
+        // Wait for uiState to populate joinedHousehold while householdFeatureEnabled == false
+        runBlocking {
+            kotlinx.coroutines.withTimeout(3000L) {
+                vm.uiState.first { it.joinedHousehold != null }
+            }
+        }
+        assertNull("uiState.household stays null while Home Household switch is OFF", vm.uiState.value.household)
+        assertNotNull("uiState.joinedHousehold stays populated when family is added", vm.uiState.value.joinedHousehold)
+        assertTrue("defaultTransactionsToFamily should default to true", vm.uiState.value.defaultTransactionsToFamily)
+
+        // 1. Incoming SMS with defaultTransactionsToFamily == true -> MUST save as SHARED even if householdFeatureEnabled == false
+        val reader = SmsInboxReader(app)
+        val famCand = reader.parseRawSms(
+            sender = "VM-HDFCBK",
+            body = "Rs. 615.00 debited from A/c XX4821 on 20-11-2026 at Blue Bottle Coffee via UPI Ref 7788991122",
+            timestamp = System.currentTimeMillis()
+        )!!
+        runBlocking {
+            TransactionNotificationHelper.processIncomingSmsCandidateAndNotify(app, famCand)
+        }
+        val savedFamTx = LocalAccountDataStore.getExpenseByIdOnce("sms_${famCand.id}")
+        assertNotNull(savedFamTx)
+        assertEquals("SHARED", savedFamTx!!.visibility)
+        assertEquals(vm.uiState.value.joinedHousehold!!.id, savedFamTx.householdId)
+
+        // 2. Toggle Default Transactions to Family OFF via FamilyHouseholdSettingsPage
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                HouseholdTabScreen(
+                    uiState = vm.uiState.value,
+                    initialCategory = com.example.ui.screens.SettingsCategory.FAMILY,
+                    onCreateHousehold = { _, _ -> },
+                    onJoinByCode = { _ -> },
+                    onInviteByEmail = { _ -> },
+                    onAcceptEmailInvite = { _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("household_tab_list")
+            .performScrollToNode(hasTestTag("default_transactions_to_family_card"))
+        composeTestRule.onNodeWithTag("default_transactions_to_family_switch").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(
+            "Toggling switch in Family Settings should persist defaultTransactionsToFamily = false",
+            LocalAccountSessionManager.defaultTransactionsToFamily.value
+        )
+
+        // 3. Incoming SMS when defaultTransactionsToFamily == false -> MUST save as PERSONAL
+        val persCand = reader.parseRawSms(
+            sender = "VM-ICICIB",
+            body = "Rs. 410.00 debited from A/c XX1122 on 20-11-2026 at Metro Transit via UPI Ref 5566778899",
+            timestamp = System.currentTimeMillis() + 1000L
+        )!!
+        runBlocking {
+            TransactionNotificationHelper.processIncomingSmsCandidateAndNotify(app, persCand)
+        }
+        val savedPersTx = LocalAccountDataStore.getExpenseByIdOnce("sms_${persCand.id}")
+        assertNotNull(savedPersTx)
+        assertEquals("PERSONAL", savedPersTx!!.visibility)
+
+        // 4. Verify backup & restore preserves defaultTransactionsToFamily
+        val backupJson = com.example.data.export.SettingsAndRulesBackupManager.encodeToJson(
+            com.example.data.export.SettingsAndRulesBackupManager.captureCurrentBackup(
+                context = app,
+                preferredCurrency = "₹",
+                smsSyncPeriodOption = com.example.ui.viewmodel.SmsSyncPeriodOption.ALL_TIME,
+                smsSyncCustomRange = null
+            )
+        )
+        val decoded = com.example.data.export.SettingsAndRulesBackupManager.decodeFromJson(backupJson).getOrThrow()
+        assertFalse(decoded.defaultTransactionsToFamily)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, true)
+        com.example.data.export.SettingsAndRulesBackupManager.applyBackupToDevice(
+            context = app,
+            payload = decoded,
+            mode = com.example.data.export.RulesImportMode.MERGE
+        )
+        assertFalse(LocalAccountSessionManager.defaultTransactionsToFamily.value)
+
+        // Cleanup
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, true)
+        LocalAccountSessionManager.signOut(app)
+    }
+
+    @Test
+    fun `test Personal SMS and batch of more than 8 transactions notify individually without skipping`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountDataStore.ensureInitialized(app)
+        val user = LocalAccountSessionManager.signInWithUsernamePassword(
+            context = app,
+            rawUsername = "notif_all_personal_tester_${System.currentTimeMillis() % 10000L}",
+            rawPassword = "pass"
+        ).getOrThrow()
+        LocalAccountSessionManager.setHouseholdFeatureEnabled(app, false)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, false)
+        LocalAccountSessionManager.updateFcmPushSettings(app, FcmPushSettings())
+        TransactionNotificationHelper.clearNotifiedStateForUser(user.uid)
+
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = shadowOf(nm)
+        nm.cancelAll()
+
+        val repo = OneFamilyRepository(app)
+        val reader = SmsInboxReader(app)
+        val baseTs = System.currentTimeMillis() - 120_000L
+
+        // Create 10 distinct personal bank/UPI SMS transactions (exceeding old 8-item cap)
+        val rawRows = (1..10).map { idx ->
+            RawSmsRow(
+                sender = "VM-HDFCBK",
+                body = "Rs. ${100 + idx * 17}.00 debited from A/c XX9900 on 20-11-2026 at MerchantStore$idx via UPI Ref ${9000100000L + idx}",
+                timestamp = baseTs + idx * 2_000L
+            )
+        }
+        val vm = OneFamilyViewModel(
+            repository = repo,
+            smsInboxReader = reader,
+            currentUserId = user.uid,
+            currentUserName = user.displayName,
+            currentUserEmail = user.email
+        )
+
+        // Import via pipeline and notify every discovered transaction individually
+        runBlocking {
+            val (discovered, imported) = vm.runParallelSmsBatchPipeline(
+                rawRowsOverride = rawRows,
+                existingSignatures = emptySet(),
+                userName = user.displayName,
+                household = null,
+                perBatchDelayMs = 0L
+            )
+            assertEquals(10, imported)
+            assertEquals(10, discovered.size)
+            discovered.sortedBy { it.parsed.timestamp }.forEach { cand ->
+                val merchantTitle = cand.parsed.merchant ?: "MerchantStore"
+                TransactionNotificationHelper.showNewTransactionNotification(
+                    context = app,
+                    expenseId = "sms_${cand.id}",
+                    householdId = "",
+                    visibility = "PERSONAL",
+                    title = merchantTitle,
+                    amount = cand.parsed.amount.toDouble(),
+                    currentCategory = cand.suggestedCategory,
+                    currencySymbol = "₹",
+                    paymentSummary = "${cand.suggestedAccountName} • ${cand.suggestedPaymentMode}",
+                    transactionType = "EXPENSE"
+                )
+            }
+        }
+        assertEquals(
+            "Every one of the 10 personal transactions must post its own notification",
+            10,
+            shadowNm.allNotifications.size
+        )
+
+        // Also verify real-time personal SMS via processIncomingSmsCandidateAndNotify
+        nm.cancelAll()
+        val livePersonalCand = reader.parseRawSms(
+            sender = "VM-ICICIB",
+            body = "Rs. 925.00 credited to A/c XX4321 on 20-11-2026 from Acme Payroll via NEFT Ref 8811223344",
+            timestamp = System.currentTimeMillis(),
+            defaultShared = false
+        )!!
+        runBlocking {
+            TransactionNotificationHelper.processIncomingSmsCandidateAndNotify(app, livePersonalCand)
+        }
+        val savedLive = LocalAccountDataStore.getExpenseByIdOnce("sms_${livePersonalCand.id}")
+        assertNotNull(savedLive)
+        assertEquals("PERSONAL", savedLive!!.visibility)
+        assertEquals(
+            "Real-time personal SMS transaction must never be skipped",
+            1,
+            shadowNm.allNotifications.size
+        )
+
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, true)
+        LocalAccountSessionManager.signOut(app)
+    }
+
+    @Test
+    fun `test AuthScreen removes ledger subtitle and bottom duplicate Google circle button`() {
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                AuthScreen(onAuthSuccess = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        assertTrue(
+            "Subtitle badge must be removed from AuthScreen header",
+            composeTestRule.onAllNodesWithText("Personal & Family Paper Receipt Ledger", substring = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Duplicate circular Google button at bottom must be removed",
+            composeTestRule.onAllNodesWithTag("auth_quick_google_circle_button")
+                .fetchSemanticsNodes().isEmpty()
+        )
+        composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("username_sign_in_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `test FirstTimeSmsSyncScreen uses toggle switch for All and Custom range selection`() {
+        var selectedPeriod by mutableStateOf(SmsSyncPeriodOption.ALL_TIME)
+        var customRange by mutableStateOf<Pair<Long, Long>?>(null)
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                FirstTimeSmsSyncScreen(
+                    syncState = SmsSyncProgressState(isSyncing = false, isCompleted = false),
+                    onStartSyncClick = {},
+                    onContinueToAppClick = {},
+                    onSkipClick = {},
+                    selectedPeriodOption = selectedPeriod,
+                    customDateRange = customRange,
+                    onSelectPeriodOption = { selectedPeriod = it },
+                    onSelectCustomDateRange = { start, end ->
+                        customRange = start to end
+                        selectedPeriod = SmsSyncPeriodOption.CUSTOM
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("sms_period_all_custom_switch").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sms_period_chip_all_time").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sms_period_chip_custom").assertIsDisplayed()
+
+        // Toggling switch ON opens the Custom Date Range picker modal
+        composeTestRule.onNodeWithTag("sms_period_all_custom_switch").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("custom_date_range_picker_dialog").assertIsDisplayed()
+    }
+
+    @Test
+    fun `test monthly bar chart scales heights to the highest visible bar in viewport instead of global max`() {
+        // Build 12 months: earliest month (Jan 2026) has a massive ₹1,00,000 outlier;
+        // recent visible months (Jul-Dec 2026) max out at ₹10,000.
+        val janPeriod = YearMonthPeriod(2026, Calendar.JANUARY)
+        val decPeriod = YearMonthPeriod(2026, Calendar.DECEMBER)
+        val bars = (0..11).map { m ->
+            val p = YearMonthPeriod(2026, m)
+            val amt = when (m) {
+                Calendar.JANUARY -> 100_000.0
+                Calendar.DECEMBER -> 10_000.0
+                Calendar.NOVEMBER -> 5_000.0
+                else -> 2_000.0
+            }
+            MonthlySpendBar(
+                period = p,
+                label = p.formatShortMonth(),
+                expenseTotal = amt,
+                incomeTotal = 0.0,
+                isSelected = (p == decPeriod)
+            )
+        }
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                com.example.ui.components.AxioMonthlySpendBarStrip(
+                    bars = bars,
+                    currencySymbol = "₹",
+                    onSelectMonth = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Because Jan 2026 (₹1,00,000) is scrolled offscreen to the left,
+        // Dec 2026 (₹10,000) is the highest bar visible on screen and MUST reach full bar height (~74dp),
+        // NOT ~7.4dp (10% of 100,000).
+        val decBounds = composeTestRule.onNodeWithTag("axio_month_bar_fill_2026_${Calendar.DECEMBER}", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val novBounds = composeTestRule.onNodeWithTag("axio_month_bar_fill_2026_${Calendar.NOVEMBER}", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected visible Dec max bar to scale to near full height (>= 68dp), was ${decBounds.height}",
+            decBounds.height >= 68.dp
+        )
+        assertTrue(
+            "Expected Nov (5,000) to be roughly half of Dec (10,000), nov=${novBounds.height}, dec=${decBounds.height}",
+            novBounds.height < decBounds.height * 0.7f
+        )
+        // Confirm Jan 2026 outlier isn't even visible in initial viewport
+        assertTrue(
+            "Jan 2026 should be offscreen to the left initially",
+            composeTestRule.onAllNodesWithTag("axio_month_bar_fill_${janPeriod.year}_${janPeriod.month}", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
         )
     }
 }

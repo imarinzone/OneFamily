@@ -760,6 +760,7 @@ data class OneFamilyDashboardUiState(
     val currentUserId: String = "",
     val userProfile: UserProfile? = null,
     val household: Household? = null,
+    val joinedHousehold: Household? = null,
     val householdMemberOptions: List<FamilyMemberFilterOption> = emptyList(),
     val pendingEmailInvites: List<Household> = emptyList(),
     val selectedScope: BudgetScope = BudgetScope.HOUSEHOLD_SHARED,
@@ -804,6 +805,7 @@ data class OneFamilyDashboardUiState(
     val errorMessage: String? = null,
     val canUndoLastAction: Boolean = false,
     val householdFeatureEnabled: Boolean = false,
+    val defaultTransactionsToFamily: Boolean = true,
     val learnedMerchantRules: List<LearnedMerchantRule> = emptyList(),
     val autoLearningSettings: AutoLearningSettings = AutoLearningSettings(),
     val refundSuggestions: List<RefundLinkSuggestion> = emptyList(),
@@ -871,7 +873,8 @@ class OneFamilyViewModel(
         val pendingList = LocalAccountDataStore.getPendingCloudSyncExpenses(currentUserId)
         if (pendingList.isEmpty()) return
 
-        val activeHousehold = uiState.value.household ?: withTimeoutOrNull(2_500L) {
+        val state = uiState.value
+        val activeHousehold = state.joinedHousehold ?: state.household ?: withTimeoutOrNull(2_500L) {
             runCatching {
                 repository.getUserProfileOnce()
                     ?.activeHouseholdId
@@ -879,7 +882,8 @@ class OneFamilyViewModel(
                     ?.let { repository.getHouseholdOnce(it) }
             }.getOrNull()
         }
-        val effectiveShared = activeHousehold != null
+        val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+        val effectiveShared = activeHousehold != null && defaultToFamily
 
         for (tx in pendingList) {
             val saveRes = withTimeoutOrNull(10_000L) {
@@ -1353,17 +1357,27 @@ class OneFamilyViewModel(
         )
     }
 
+    private data class LearningAndRoutingBundle(
+        val rules: List<LearnedMerchantRule>,
+        val settings: AutoLearningSettings,
+        val ccRules: List<CreditCardSpendRule>,
+        val defaultToFamily: Boolean
+    )
+
     private val autoLearningStateFlow = combine(
         LocalAccountSessionManager.learnedMerchantRules,
         LocalAccountSessionManager.autoLearningSettings,
-        LocalAccountSessionManager.creditCardSpendRules
-    ) { rules, settings, ccRules -> Triple(rules, settings, ccRules) }
+        LocalAccountSessionManager.creditCardSpendRules,
+        LocalAccountSessionManager.defaultTransactionsToFamily
+    ) { rules, settings, ccRules, defaultToFamily ->
+        LearningAndRoutingBundle(rules, settings, ccRules, defaultToFamily)
+    }
 
     val uiState: StateFlow<OneFamilyDashboardUiState> = combine(
         coreDataFlow,
         filterStateFlow,
         autoLearningStateFlow
-    ) { core, filter, (learnedRules, learningSettings, ccRules) ->
+    ) { core, filter, (learnedRules, learningSettings, ccRules, defaultToFamily) ->
         val householdEnabled = filter.householdFeatureEnabled
         val effectiveScope = if (!householdEnabled) BudgetScope.PERSONAL_ONLY else filter.scope
 
@@ -1766,6 +1780,7 @@ class OneFamilyViewModel(
             currentUserId = currentUserId,
             userProfile = core.profile,
             household = if (householdEnabled) core.household else null,
+            joinedHousehold = core.household,
             householdMemberOptions = householdMemberOptions,
             pendingEmailInvites = core.invites,
             selectedScope = effectiveScope,
@@ -1810,6 +1825,7 @@ class OneFamilyViewModel(
             errorMessage = filter.error,
             canUndoLastAction = filter.canUndo,
             householdFeatureEnabled = householdEnabled,
+            defaultTransactionsToFamily = defaultToFamily,
             learnedMerchantRules = learnedRules,
             autoLearningSettings = learningSettings,
             refundSuggestions = refundSuggestions,
@@ -2230,11 +2246,12 @@ class OneFamilyViewModel(
                     var workerSaved = 0
                     for (batchToSave in candidateBatchChannel) {
                         if (batchToSave.isNotEmpty()) {
+                            val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
                             val importResult = repository.batchImportSmsCandidates(
                                 candidates = batchToSave,
                                 userName = userName,
                                 household = household,
-                                shareByDefault = household != null,
+                                shareByDefault = household != null && defaultToFamily,
                                 preloadedExistingSignatures = existingSignatures
                             )
                             importResult.onFailure { err ->
@@ -2418,9 +2435,10 @@ class OneFamilyViewModel(
             }
             if (balanceUpdatesToApply.isNotEmpty()) {
                 runCatching {
+                    val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
                     repository.applyAccountBalanceUpdates(
                         updates = balanceUpdatesToApply,
-                        isSharedVisible = household != null,
+                        isSharedVisible = household != null && defaultToFamily,
                         household = household,
                         userName = userName
                     )
@@ -2543,7 +2561,7 @@ class OneFamilyViewModel(
                 runCatching { reconcilePendingRealtimeSmsInternal() }
 
                 val state = uiState.value
-                val household = state.household ?: withTimeoutOrNull(4_000L) {
+                val household = state.joinedHousehold ?: state.household ?: withTimeoutOrNull(4_000L) {
                     runCatching {
                         repository.getUserProfileOnce()
                             ?.activeHouseholdId
@@ -2632,16 +2650,12 @@ class OneFamilyViewModel(
                         }
 
                         if (notifyNewest && context != null) {
-                            val isShared = household != null
+                            val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+                            val isShared = household != null && defaultToFamily
                             val unnotified = discovered
                                 .filterNot { TransactionNotificationHelper.isCandidateAlreadyNotified(currentUserId, it) }
                                 .sortedBy { it.parsed.timestamp }
-                            val toNotify = if (discovered.size <= 8) {
-                                unnotified.ifEmpty { listOfNotNull(discovered.maxByOrNull { it.parsed.timestamp }) }
-                            } else {
-                                listOfNotNull((unnotified.ifEmpty { discovered }).maxByOrNull { it.parsed.timestamp })
-                            }
-                            for (cand in toNotify) {
+                            for (cand in unnotified) {
                                 val expenseId = "sms_${cand.id}"
                                 val merchantTitle = cand.parsed.merchant?.takeIf { it.isNotBlank() }
                                     ?: "${cand.parsed.bankName} ${cand.parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
@@ -2649,7 +2663,7 @@ class OneFamilyViewModel(
                                     context = context,
                                     expenseId = expenseId,
                                     visibility = if (isShared) "SHARED" else "PERSONAL",
-                                    householdId = household?.id.orEmpty(),
+                                    householdId = if (isShared) household?.id.orEmpty() else "",
                                     title = merchantTitle,
                                     amount = cand.parsed.amount.toDouble(),
                                     currentCategory = cand.suggestedCategory,
@@ -2657,8 +2671,6 @@ class OneFamilyViewModel(
                                     paymentSummary = "${cand.suggestedAccountName} • ${cand.suggestedPaymentMode}",
                                     transactionType = if (cand.parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
                                 )
-                            }
-                            discovered.forEach { cand ->
                                 TransactionNotificationHelper.markSignatureNotified(currentUserId, cand)
                             }
                         }
@@ -2744,7 +2756,7 @@ class OneFamilyViewModel(
     fun parseCustomOrTemplateSms(
         sender: String,
         body: String,
-        defaultShared: Boolean = true,
+        defaultShared: Boolean = LocalAccountSessionManager.defaultTransactionsToFamily.value,
         context: Context? = null
     ) {
         val candidate = smsInboxReader.parseRawSms(
@@ -2855,11 +2867,13 @@ class OneFamilyViewModel(
             baseCandidate
         }
         val state = uiState.value
+        val activeHousehold = state.joinedHousehold ?: state.household
+        val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
         importSmsCandidate(
             candidate = effectiveCandidate,
-            asShared = state.household != null,
+            asShared = activeHousehold != null && defaultToFamily,
             context = context,
-            triggerNotification = false
+            triggerNotification = context != null
         )
     }
 
@@ -2873,12 +2887,13 @@ class OneFamilyViewModel(
     ) {
         viewModelScope.launch {
             val state = uiState.value
+            val targetHousehold = state.joinedHousehold ?: state.household
             val parsed = candidate.parsed
             val isIncome = parsed.type == TransactionType.INCOME
             val category = customCategory ?: candidate.suggestedCategory
             val merchantTitle = parsed.merchant?.takeIf { it.isNotBlank() }
                 ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
-            val shareFlag = asShared && state.household != null
+            val shareFlag = asShared && targetHousehold != null
 
             LocalAccountDataStore.cacheSmsMessage(
                 signature = candidate.id,
@@ -2889,7 +2904,7 @@ class OneFamilyViewModel(
 
             val result = repository.addExpense(
                 userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" },
-                household = state.household,
+                household = targetHousehold,
                 title = merchantTitle,
                 amount = parsed.amount.toDouble(),
                 type = if (isIncome) "INCOME" else "EXPENSE",
@@ -2933,7 +2948,7 @@ class OneFamilyViewModel(
                     balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
                     balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
                     isBalanceOnlySmsAlert = false,
-                    householdIdForPrune = if (shareFlag) state.household?.id?.takeIf { it.isNotBlank() } else null
+                    householdIdForPrune = if (shareFlag) targetHousehold?.id?.takeIf { it.isNotBlank() } else null
                 )
             }
 
@@ -2944,7 +2959,7 @@ class OneFamilyViewModel(
                         context = context,
                         expenseId = savedExpenseId,
                         visibility = if (shareFlag) "SHARED" else "PERSONAL",
-                        householdId = if (shareFlag) state.household?.id.orEmpty() else "",
+                        householdId = if (shareFlag) targetHousehold?.id.orEmpty() else "",
                         title = merchantTitle,
                         amount = parsed.amount.toDouble(),
                         currentCategory = category,
@@ -2952,6 +2967,7 @@ class OneFamilyViewModel(
                         paymentSummary = "${candidate.suggestedAccountName} • ${candidate.suggestedPaymentMode}",
                         transactionType = if (isIncome) "INCOME" else "EXPENSE"
                     )
+                    TransactionNotificationHelper.markSignatureNotified(currentUserId, candidate)
                 }
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "Failed to import SMS receipt."
@@ -2959,19 +2975,45 @@ class OneFamilyViewModel(
         }
     }
 
-    fun importAllSmsCandidates(forceShared: Boolean? = null) {
+    fun importAllSmsCandidates(
+        forceShared: Boolean? = null,
+        context: Context? = null
+    ) {
         viewModelScope.launch {
             val list = _smsCandidates.value
             if (list.isEmpty()) return@launch
             val state = uiState.value
+            val targetHousehold = state.joinedHousehold ?: state.household
+            val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+            val effectiveShared = forceShared ?: (targetHousehold != null && defaultToFamily)
             val userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" }
             repository.batchImportSmsCandidates(
                 candidates = list,
                 userName = userName,
-                household = state.household,
-                shareByDefault = forceShared ?: true
+                household = targetHousehold,
+                shareByDefault = effectiveShared
             ).onSuccess {
                 _smsCandidates.value = emptyList()
+                if (context != null) {
+                    val isShared = targetHousehold != null && effectiveShared
+                    list.sortedBy { it.parsed.timestamp }.forEach { cand ->
+                        val merchantTitle = cand.parsed.merchant?.takeIf { it.isNotBlank() }
+                            ?: "${cand.parsed.bankName} ${cand.parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
+                        TransactionNotificationHelper.showNewTransactionNotification(
+                            context = context,
+                            expenseId = "sms_${cand.id}",
+                            visibility = if (isShared) "SHARED" else "PERSONAL",
+                            householdId = if (isShared) targetHousehold?.id.orEmpty() else "",
+                            title = merchantTitle,
+                            amount = cand.parsed.amount.toDouble(),
+                            currentCategory = cand.suggestedCategory,
+                            currencySymbol = state.activeCurrencySymbol,
+                            paymentSummary = "${cand.suggestedAccountName} • ${cand.suggestedPaymentMode}",
+                            transactionType = if (cand.parsed.type == TransactionType.INCOME) "INCOME" else "EXPENSE"
+                        )
+                        TransactionNotificationHelper.markSignatureNotified(currentUserId, cand)
+                    }
+                }
             }
         }
     }
@@ -3005,12 +3047,13 @@ class OneFamilyViewModel(
             }
             addCustomCategory(normalizedCategory, context = context)
             val state = uiState.value
+            val targetHousehold = state.joinedHousehold ?: state.household
             val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
-            val shareFlag = state.householdFeatureEnabled && isShared && state.household != null
+            val shareFlag = isShared && targetHousehold != null
 
             val result = repository.addExpense(
                 userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" },
-                household = state.household,
+                household = targetHousehold,
                 title = title,
                 amount = amount,
                 type = effectiveType,
@@ -3184,9 +3227,10 @@ class OneFamilyViewModel(
             addCustomCategory(normalizedCategory)
             val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
 
+            val targetHousehold = uiState.value.joinedHousehold ?: uiState.value.household
             repository.updateExpense(
                 existing = original,
-                household = uiState.value.household,
+                household = targetHousehold,
                 title = title.ifBlank { normalizedCategory },
                 amount = amount,
                 type = effectiveType,
@@ -3196,7 +3240,7 @@ class OneFamilyViewModel(
                 tags = tags,
                 notes = notes,
                 transactionDateMillis = transactionDateMillis,
-                isShared = uiState.value.householdFeatureEnabled && targetShared,
+                isShared = targetHousehold != null && targetShared,
                 isExcludedFromExpense = isExcludedFromExpense
             ).onSuccess {
                 val effectiveTitle = title.trim().ifBlank { original.title }.ifBlank { normalizedCategory }
@@ -3352,7 +3396,9 @@ class OneFamilyViewModel(
 
     fun toggleTransactionPrivacy(expense: ExpenseTransaction) {
         viewModelScope.launch {
-            val household = uiState.value.household ?: repository.getUserProfileOnce()
+            val household = uiState.value.joinedHousehold
+                ?: uiState.value.household
+                ?: repository.getUserProfileOnce()
                 ?.activeHouseholdId
                 ?.takeIf { it.isNotBlank() }
                 ?.let { repository.getHouseholdOnce(it) }

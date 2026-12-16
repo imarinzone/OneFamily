@@ -463,13 +463,12 @@ object TransactionNotificationHelper {
         }
         val targetChannelId = if (isIncome) CHANNEL_ID_SMS_INCOME else CHANNEL_ID
 
-        // Tap notification -> Open MainActivity directly into the Edit Transaction dialog
         val contentPendingIntent = createOpenEditTransactionPendingIntent(
             context = context,
             expenseId = expenseId,
             householdId = householdId,
             visibility = visibility,
-            requestCode = notificationId
+            requestCode = "$expenseId|open_edit".hashCode()
         )
 
         // Category Wheel action (first of max 3 actions so it's always visible on Android notifications)
@@ -485,7 +484,7 @@ object TransactionNotificationHelper {
         }
         val wheelPendingIntent = PendingIntent.getActivity(
             context,
-            notificationId + 99,
+            "$expenseId|cat_wheel".hashCode(),
             openWheelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -541,7 +540,7 @@ object TransactionNotificationHelper {
             }
             val actionPendingIntent = PendingIntent.getBroadcast(
                 context,
-                notificationId + index + 1,
+                "$expenseId|quick_cat_$index".hashCode(),
                 actionIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -1100,7 +1099,6 @@ object TransactionNotificationHelper {
                 adjacentKeys.any { it in localExistingSignatures }
 
             if (!isFirebaseBacked && alreadyInLocalStore) {
-                markSignatureNotified(activeUid, candidate)
                 return@withLock
             }
 
@@ -1114,7 +1112,8 @@ object TransactionNotificationHelper {
             val isIncome = parsed.type == TransactionType.INCOME
             val merchantTitle = parsed.merchant?.takeIf { it.isNotBlank() }
                 ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}"
-            val effectiveShared = cachedHousehold != null
+            val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+            val effectiveShared = cachedHousehold != null && defaultToFamily
             val memberDisplayName = firebaseUser?.displayName?.takeIf { it.isNotBlank() }
                 ?: localUser?.displayName?.takeIf { it.isNotBlank() }
                 ?: cachedProfile?.displayName?.takeIf { it.isNotBlank() }
@@ -1202,25 +1201,27 @@ object TransactionNotificationHelper {
             var resolvedVisibility = if (effectiveShared) "SHARED" else "PERSONAL"
             var resolvedHouseholdId = if (effectiveShared) cachedHousehold?.id.orEmpty() else ""
             var resolvedHousehold = cachedHousehold
+            val repoForCloud = if (isFirebaseBacked) OneFamilyRepository(appContext) else null
+            var remoteSharedResolved = effectiveShared
 
-            if (isFirebaseBacked) {
-                val repo = OneFamilyRepository(appContext)
-                val remoteHousehold = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+            if (isFirebaseBacked && repoForCloud != null) {
+                val remoteHousehold = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
                     runCatching {
-                        val remoteProfile = repo.getUserProfileOnce() ?: cachedProfile
+                        val remoteProfile = repoForCloud.getUserProfileOnce() ?: cachedProfile
                         remoteProfile?.activeHouseholdId?.takeIf { it.isNotBlank() }?.let {
-                            repo.getHouseholdOnce(it)
+                            repoForCloud.getHouseholdOnce(it)
                         }
                     }.getOrNull()
                 } ?: cachedHousehold
-                val remoteShared = remoteHousehold != null
+                remoteSharedResolved = remoteHousehold != null && defaultToFamily
                 resolvedHousehold = remoteHousehold
-                resolvedVisibility = if (remoteShared) "SHARED" else "PERSONAL"
-                resolvedHouseholdId = if (remoteShared) remoteHousehold?.id.orEmpty() else ""
+                resolvedVisibility = if (remoteSharedResolved) "SHARED" else "PERSONAL"
+                resolvedHouseholdId = if (remoteSharedResolved) remoteHousehold?.id.orEmpty() else ""
 
-                // Enqueue Firestore write immediately with a generous timeout so offline cache updates right away
-                kotlinx.coroutines.withTimeoutOrNull(12_000L) {
-                    val saveResult = repo.addExpense(
+                // Bound initial Firestore enqueue before notification so goAsync() never expires on slow network;
+                // LocalAccountDataStore.markPendingCloudSync guarantees background reconciliation if timed out.
+                kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                    val saveResult = repoForCloud.addExpense(
                         userName = memberDisplayName,
                         household = remoteHousehold,
                         title = merchantTitle,
@@ -1231,7 +1232,7 @@ object TransactionNotificationHelper {
                         paymentMode = candidate.suggestedPaymentMode,
                         tags = txTags,
                         notes = txNotes,
-                        isShared = remoteShared,
+                        isShared = remoteSharedResolved,
                         smsSignature = candidate.id,
                         rawSmsSender = parsed.sender,
                         rawSmsBody = parsed.smsBody,
@@ -1245,33 +1246,6 @@ object TransactionNotificationHelper {
                     )
                     saveResult.onSuccess {
                         LocalAccountDataStore.clearPendingCloudSync(activeUid, localSavedId)
-                        if (parsed.balance != null || parsed.creditLimit != null || parsed.accountNumber != null) {
-                            val accType = when {
-                                parsed.isFromCard -> "CREDIT_CARD"
-                                candidate.suggestedPaymentMode == "WALLET" -> "WALLET"
-                                else -> "BANK"
-                            }
-                            runCatching {
-                                repo.upsertAccount(
-                                    name = candidate.suggestedAccountName,
-                                    bankName = parsed.bankName,
-                                    accountType = accType,
-                                    lastFourDigits = parsed.accountNumber.orEmpty(),
-                                    balance = parsed.balance?.toDouble() ?: 0.0,
-                                    creditLimit = parsed.creditLimit?.toDouble() ?: 0.0,
-                                    isSharedVisible = remoteShared,
-                                    asOfTimestampMillis = parsed.timestamp,
-                                    updateBalance = parsed.balance != null,
-                                    updateCreditLimit = parsed.creditLimit != null,
-                                    balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
-                                    balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
-                                    balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
-                                    balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
-                                    isBalanceOnlySmsAlert = false,
-                                    householdIdForPrune = remoteHousehold?.id?.takeIf { it.isNotBlank() }
-                                )
-                            }
-                        }
                     }.onFailure { err ->
                         LocalAccountSessionManager.recordDiagnostic(
                             context = appContext,
@@ -1284,7 +1258,6 @@ object TransactionNotificationHelper {
             }
 
             if (alreadyInLocalStore && !alreadyPendingCloudSync) {
-                markSignatureNotified(activeUid, candidate)
                 return@withLock
             }
 
@@ -1312,7 +1285,7 @@ object TransactionNotificationHelper {
 
             markSignatureNotified(activeUid, candidate)
 
-            if (resolvedHousehold != null) {
+            if (resolvedHousehold != null && resolvedVisibility == "SHARED") {
                 showFamilyTransactionPushNotification(
                     context = appContext,
                     expenseId = localSavedId,
@@ -1324,6 +1297,43 @@ object TransactionNotificationHelper {
                     category = candidate.suggestedCategory,
                     currencySymbol = currencySymbol
                 )
+            }
+
+            if (isFirebaseBacked &&
+                repoForCloud != null &&
+                (parsed.balance != null || parsed.creditLimit != null || parsed.accountNumber != null)
+            ) {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    val accType = when {
+                        parsed.isFromCard -> "CREDIT_CARD"
+                        candidate.suggestedPaymentMode == "WALLET" -> "WALLET"
+                        else -> "BANK"
+                    }
+                    runCatching {
+                        repoForCloud.upsertAccount(
+                            name = candidate.suggestedAccountName,
+                            bankName = parsed.bankName,
+                            accountType = accType,
+                            lastFourDigits = parsed.accountNumber.orEmpty(),
+                            balance = parsed.balance?.toDouble() ?: 0.0,
+                            creditLimit = parsed.creditLimit?.toDouble() ?: 0.0,
+                            isSharedVisible = remoteSharedResolved,
+                            asOfTimestampMillis = parsed.timestamp,
+                            updateBalance = parsed.balance != null,
+                            updateCreditLimit = parsed.creditLimit != null,
+                            balanceSmsSender = if (parsed.balance != null) parsed.sender else null,
+                            balanceSmsBody = if (parsed.balance != null) parsed.smsBody else null,
+                            balanceSmsReceivedAtMillis = if (parsed.balance != null) parsed.timestamp else null,
+                            balanceSmsSignature = if (parsed.balance != null) candidate.id else null,
+                            isBalanceOnlySmsAlert = false,
+                            householdIdForPrune = if (remoteSharedResolved) {
+                                resolvedHousehold?.id?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                }
             }
         } catch (e: Exception) {
             LocalAccountSessionManager.recordDiagnostic(
@@ -1360,7 +1370,8 @@ object TransactionNotificationHelper {
             val cachedHousehold = cachedProfile?.activeHouseholdId
                 ?.takeIf { it.isNotBlank() }
                 ?.let { LocalAccountDataStore.getHouseholdOnce(it) }
-            val effectiveShared = cachedHousehold != null
+            val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+            val effectiveShared = cachedHousehold != null && defaultToFamily
 
             runCatching {
                 LocalAccountDataStore.applyAccountBalanceUpdates(
@@ -1387,7 +1398,7 @@ object TransactionNotificationHelper {
                 kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                     repo.applyAccountBalanceUpdates(
                         updates = listOf(balanceUpdate),
-                        isSharedVisible = remoteHousehold != null,
+                        isSharedVisible = remoteHousehold != null && defaultToFamily,
                         household = remoteHousehold,
                         userName = memberDisplayName
                     )
@@ -1496,7 +1507,7 @@ class IncomingSmsBroadcastReceiver : BroadcastReceiver() {
                 sender = sender,
                 body = fullBody,
                 timestamp = timestamp,
-                defaultShared = true
+                defaultShared = LocalAccountSessionManager.defaultTransactionsToFamily.value
             )
             if (txCandidate != null) {
                 candidates.add(txCandidate)
@@ -1597,7 +1608,7 @@ class SmsInboxContentObserver(
                                     sender = sender,
                                     body = body,
                                     timestamp = dateMillis,
-                                    defaultShared = true
+                                    defaultShared = LocalAccountSessionManager.defaultTransactionsToFamily.value
                                 )
                                 if (candidate != null) {
                                     TransactionNotificationHelper.processIncomingSmsCandidateAndNotify(

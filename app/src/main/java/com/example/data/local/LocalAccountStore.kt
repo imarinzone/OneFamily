@@ -59,6 +59,7 @@ object LocalAccountSessionManager {
     private const val KEY_EXPERT_FEATURE_FLAGS = "expert_feature_flags_json"
     private const val KEY_STABILITY_DIAGNOSTICS = "stability_diagnostics_json"
     private const val KEY_HOUSEHOLD_FEATURE_ENABLED = "household_feature_enabled"
+    private const val KEY_DEFAULT_TRANSACTIONS_TO_FAMILY = "default_transactions_to_family"
     private const val KEY_CUSTOM_CATEGORIES = "custom_categories_json"
     private const val KEY_CUSTOM_CATEGORY_EMOJIS = "custom_category_emojis_json"
     private const val KEY_AMOLED_DARK_ENABLED = "amoled_dark_enabled"
@@ -137,6 +138,9 @@ object LocalAccountSessionManager {
     private val _householdFeatureEnabled = MutableStateFlow(false)
     val householdFeatureEnabled: StateFlow<Boolean> = _householdFeatureEnabled.asStateFlow()
 
+    private val _defaultTransactionsToFamily = MutableStateFlow(true)
+    val defaultTransactionsToFamily: StateFlow<Boolean> = _defaultTransactionsToFamily.asStateFlow()
+
     private val _customCategories = MutableStateFlow<List<String>>(emptyList())
     val customCategories: StateFlow<List<String>> = _customCategories.asStateFlow()
 
@@ -197,6 +201,7 @@ object LocalAccountSessionManager {
             _stabilityDiagnostics.value = decodeStabilityDiagnostics(prefs.getString(KEY_STABILITY_DIAGNOSTICS, null))
                 .ifEmpty { seedInitialStabilityBreadcrumbs() }
             _householdFeatureEnabled.value = prefs.getBoolean(KEY_HOUSEHOLD_FEATURE_ENABLED, false)
+            _defaultTransactionsToFamily.value = prefs.getBoolean(KEY_DEFAULT_TRANSACTIONS_TO_FAMILY, true)
             _customCategories.value = decodeCustomCategories(prefs.getString(KEY_CUSTOM_CATEGORIES, null))
             _customCategoryEmojis.value = decodeCustomCategoryEmojis(prefs.getString(KEY_CUSTOM_CATEGORY_EMOJIS, null))
             _amoledDarkEnabled.value = prefs.getBoolean(KEY_AMOLED_DARK_ENABLED, false)
@@ -867,6 +872,12 @@ object LocalAccountSessionManager {
         ensureInitialized(context)
         _householdFeatureEnabled.value = enabled
         prefs(context).edit().putBoolean(KEY_HOUSEHOLD_FEATURE_ENABLED, enabled).apply()
+    }
+
+    fun setDefaultTransactionsToFamily(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _defaultTransactionsToFamily.value = enabled
+        prefs(context).edit().putBoolean(KEY_DEFAULT_TRANSACTIONS_TO_FAMILY, enabled).apply()
     }
 
     fun setAmoledDarkEnabled(context: Context, enabled: Boolean) {

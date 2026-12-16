@@ -223,7 +223,7 @@ class SmsInboxReader(private val context: Context) {
                                                         suggestedCategory = eval.resolvedCategory,
                                                         suggestedAccountName = suggestedAccount,
                                                         suggestedPaymentMode = BankParserFactory.inferPaymentMode(parsed),
-                                                        isSharedByDefault = true,
+                                                        isSharedByDefault = LocalAccountSessionManager.defaultTransactionsToFamily.value,
                                                         suggestedExcluded = eval.shouldExclude,
                                                         appliedRuleId = eval.matchedRule?.id,
                                                         autoExclusionReason = eval.exclusionReason
@@ -698,7 +698,7 @@ class SmsInboxReader(private val context: Context) {
                                 suggestedCategory = eval.resolvedCategory,
                                 suggestedAccountName = suggestedAccount,
                                 suggestedPaymentMode = BankParserFactory.inferPaymentMode(parsed),
-                                isSharedByDefault = true,
+                                isSharedByDefault = LocalAccountSessionManager.defaultTransactionsToFamily.value,
                                 suggestedExcluded = eval.shouldExclude,
                                 appliedRuleId = eval.matchedRule?.id,
                                 autoExclusionReason = eval.exclusionReason
@@ -748,7 +748,7 @@ class SmsInboxReader(private val context: Context) {
             fallbackCategory = fallbackCategory,
             accountName = suggestedAccount
         )
-        val isShared = defaultShared ?: true
+        val isShared = defaultShared ?: LocalAccountSessionManager.defaultTransactionsToFamily.value
 
         return SmsCandidate(
             id = signature,
