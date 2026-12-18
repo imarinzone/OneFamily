@@ -38,6 +38,9 @@ import com.example.data.sms.RawSmsRow
 import com.example.data.sms.SmsCandidate
 import com.example.data.sms.SmsInboxReader
 import com.example.data.sms.TransactionNotificationHelper
+import com.example.data.update.AppUpdateUiState
+import com.example.data.update.GithubReleaseChecker
+import com.example.data.update.GithubReleaseInfo
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -858,6 +861,20 @@ class OneFamilyViewModel(
     val lastUndoableAction: StateFlow<UndoableSwipeAction?> = _lastUndoableAction.asStateFlow()
     val merchantCategoryPrompt: StateFlow<MerchantCategoryUpdatePrompt?> = _merchantCategoryPrompt.asStateFlow()
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _appUpdateState = MutableStateFlow(
+        AppUpdateUiState(
+            repoSlug = LocalAccountSessionManager.githubReleaseRepo.value,
+            autoCheckEnabled = LocalAccountSessionManager.autoCheckUpdatesEnabled.value,
+            dismissedVersionTag = LocalAccountSessionManager.dismissedUpdateVersionTag.value,
+            lastCheckedAtMillis = LocalAccountSessionManager.lastUpdateCheckMillis.value
+        )
+    )
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private var autoUpdateCheckAttemptedForRepo: String? = null
+    private var updateCheckJob: Job? = null
+    internal var releaseCheckExecutorForTests: (suspend (String, String) -> Result<GithubReleaseInfo>)? = null
 
     private val syncedHouseholdMemberSnapshots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val lastRawSmsBackfillCount = AtomicInteger(0)
@@ -1854,6 +1871,26 @@ class OneFamilyViewModel(
                         runCatching { repository.syncHouseholdMemberUidsOnSharedData(hh) }
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            LocalAccountSessionManager.githubReleaseRepo.collect { repo ->
+                _appUpdateState.value = _appUpdateState.value.copy(repoSlug = repo)
+            }
+        }
+        viewModelScope.launch {
+            LocalAccountSessionManager.autoCheckUpdatesEnabled.collect { enabled ->
+                _appUpdateState.value = _appUpdateState.value.copy(autoCheckEnabled = enabled)
+            }
+        }
+        viewModelScope.launch {
+            LocalAccountSessionManager.dismissedUpdateVersionTag.collect { tag ->
+                _appUpdateState.value = _appUpdateState.value.copy(dismissedVersionTag = tag)
+            }
+        }
+        viewModelScope.launch {
+            LocalAccountSessionManager.lastUpdateCheckMillis.collect { ts ->
+                _appUpdateState.value = _appUpdateState.value.copy(lastCheckedAtMillis = ts)
             }
         }
     }
@@ -3201,6 +3238,125 @@ class OneFamilyViewModel(
             severity = "INFO",
             message = "Verified SMS Auto-Sync batcher & Responsive Typography scale bounds — 0 fatal issues."
         )
+    }
+
+    fun maybeAutoCheckForAppUpdate(context: Context) {
+        LocalAccountSessionManager.ensureInitialized(context)
+        val current = _appUpdateState.value
+        val repo = current.repoSlug.trim()
+        if (repo.isBlank() || !current.autoCheckEnabled || current.isChecking) return
+        if (autoUpdateCheckAttemptedForRepo.equals(repo, ignoreCase = true)) return
+        checkForAppUpdate(context = context, force = false)
+    }
+
+    fun checkForAppUpdate(context: Context, force: Boolean = true) {
+        LocalAccountSessionManager.ensureInitialized(context)
+        val repo = LocalAccountSessionManager.githubReleaseRepo.value.trim()
+        if (repo.isBlank()) {
+            _appUpdateState.value = _appUpdateState.value.copy(
+                isChecking = false,
+                errorMessage = if (force) "Enter a GitHub repository (owner/repo) to check releases." else null
+            )
+            return
+        }
+        autoUpdateCheckAttemptedForRepo = repo
+        updateCheckJob?.cancel()
+        _appUpdateState.value = _appUpdateState.value.copy(
+            repoSlug = repo,
+            isChecking = true,
+            errorMessage = null
+        )
+        updateCheckJob = viewModelScope.launch {
+            val currentVersion = _appUpdateState.value.currentVersionName
+            val result = releaseCheckExecutorForTests?.invoke(repo, currentVersion)
+                ?: GithubReleaseChecker.checkLatestRelease(
+                    repoInput = repo,
+                    currentVersion = currentVersion
+                )
+            val now = System.currentTimeMillis()
+            LocalAccountSessionManager.setLastUpdateCheckMillis(context, now)
+            result.onSuccess { release ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    repoSlug = release.repoSlug,
+                    isChecking = false,
+                    latestRelease = release,
+                    errorMessage = null,
+                    lastCheckedAtMillis = now
+                )
+                if (force) {
+                    if (release.isNewerAvailable) {
+                        _statusBanner.value = "New version ${release.tagName} is available on GitHub Releases."
+                    } else {
+                        _statusBanner.value = "One Family v$currentVersion is up to date."
+                    }
+                }
+            }.onFailure { err ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isChecking = false,
+                    errorMessage = if (force) {
+                        err.localizedMessage ?: "Unable to check GitHub Releases."
+                    } else {
+                        null
+                    },
+                    lastCheckedAtMillis = now
+                )
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt(context: Context, tagName: String) {
+        LocalAccountSessionManager.setDismissedUpdateVersionTag(context, tagName)
+        _appUpdateState.value = _appUpdateState.value.copy(
+            dismissedVersionTag = tagName.trim(),
+            forcePromptNonce = 0L
+        )
+    }
+
+    fun openUpdatePromptDialog() {
+        if (_appUpdateState.value.latestRelease?.isNewerAvailable == true) {
+            _appUpdateState.value = _appUpdateState.value.copy(forcePromptNonce = System.nanoTime())
+        }
+    }
+
+    fun updateGithubReleaseRepo(context: Context, rawInput: String) {
+        LocalAccountSessionManager.ensureInitialized(context)
+        if (rawInput.isBlank()) {
+            LocalAccountSessionManager.setGithubReleaseRepo(context, "")
+            LocalAccountSessionManager.setDismissedUpdateVersionTag(context, "")
+            autoUpdateCheckAttemptedForRepo = null
+            _appUpdateState.value = _appUpdateState.value.copy(
+                repoSlug = "",
+                latestRelease = null,
+                errorMessage = null,
+                forcePromptNonce = 0L
+            )
+            _statusBanner.value = "GitHub release repository cleared."
+            return
+        }
+        val normalized = GithubReleaseChecker.normalizeRepoSlug(rawInput)
+        if (normalized == null) {
+            _errorMessage.value = "Enter a valid GitHub repository like owner/OneFamily or a GitHub releases URL."
+            return
+        }
+        LocalAccountSessionManager.setGithubReleaseRepo(context, normalized)
+        LocalAccountSessionManager.setDismissedUpdateVersionTag(context, "")
+        autoUpdateCheckAttemptedForRepo = null
+        _appUpdateState.value = _appUpdateState.value.copy(
+            repoSlug = normalized,
+            latestRelease = null,
+            errorMessage = null,
+            forcePromptNonce = 0L
+        )
+        checkForAppUpdate(context = context, force = true)
+    }
+
+    fun toggleAutoCheckUpdates(context: Context, enabled: Boolean) {
+        LocalAccountSessionManager.setAutoCheckUpdatesEnabled(context, enabled)
+        _appUpdateState.value = _appUpdateState.value.copy(autoCheckEnabled = enabled)
+    }
+
+    fun notifyExternalLinkError(message: String) {
+        _errorMessage.value = message
     }
 
     fun updateTransaction(

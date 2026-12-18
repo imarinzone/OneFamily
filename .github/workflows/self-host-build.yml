@@ -209,18 +209,31 @@ jobs:
         env:
           HIDE_MOCK_USER_LOGIN: 'true'
           FIRESTORE_DATABASE_ID: ${{ steps.config.outputs.database_id }}
+          RAW_VERSION_LABEL: ${{ inputs.version_label || github.ref_name || '1.0.0-selfhost' }}
+          GITHUB_RELEASE_REPO: ${{ github.repository }}
         run: |
           if [[ "${{ steps.signing.outputs.build_type }}" == "release" ]]; then
             GRADLE_TASK="assembleRelease"
           else
             GRADLE_TASK="assembleDebug"
           fi
-          echo "Building ${GRADLE_TASK} with FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID}..."
+          CLEAN_VERSION="${RAW_VERSION_LABEL#v}"
+          echo "Building ${GRADLE_TASK} (v${CLEAN_VERSION}) with FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID}..."
           if [[ -f "./gradlew" && -f "gradle/wrapper/gradle-wrapper.jar" ]]; then
             chmod +x ./gradlew
-            ./gradlew "${GRADLE_TASK}" -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" --no-daemon --no-configuration-cache --stacktrace
+            ./gradlew "${GRADLE_TASK}" \
+              -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" \
+              -PAPP_VERSION_NAME="${CLEAN_VERSION}" \
+              -PAPP_VERSION_CODE="${{ github.run_number }}" \
+              -PGITHUB_RELEASE_REPO="${GITHUB_RELEASE_REPO}" \
+              --no-daemon --no-configuration-cache --stacktrace
           else
-            gradle "${GRADLE_TASK}" -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" --no-daemon --no-configuration-cache --stacktrace
+            gradle "${GRADLE_TASK}" \
+              -PFIRESTORE_DATABASE_ID="${FIRESTORE_DATABASE_ID}" \
+              -PAPP_VERSION_NAME="${CLEAN_VERSION}" \
+              -PAPP_VERSION_CODE="${{ github.run_number }}" \
+              -PGITHUB_RELEASE_REPO="${GITHUB_RELEASE_REPO}" \
+              --no-daemon --no-configuration-cache --stacktrace
           fi
 
       - name: Package APK & Write Build Summary

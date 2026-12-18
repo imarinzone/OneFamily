@@ -17,28 +17,25 @@ android {
     applicationId = "com.aistudio.onefamily.xpqrmk"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val gradleVersionCode = project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
+    val gradleVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    versionCode = gradleVersionCode ?: 1
+    versionName = gradleVersionName ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     val hideMockUserLogin = System.getenv("HIDE_MOCK_USER_LOGIN").equals("true", ignoreCase = true)
     buildConfigField("boolean", "SHOW_MOCK_USER_LOGIN", (!hideMockUserLogin).toString())
 
-    val dotEnvFirestoreDatabaseId = run {
-      val envFile = file("${rootDir}/.env")
-      if (envFile.exists()) {
-        envFile.readLines()
-          .map { it.trim() }
-          .firstOrNull { it.startsWith("FIRESTORE_DATABASE_ID=") }
-          ?.substringAfter("=")
-          ?.trim()
-          ?.trim('"', '\'')
-          .orEmpty()
-      } else {
-        ""
-      }
-    }
+    val dotEnvFile = file("${rootDir}/.env")
+    val dotEnvLines = if (dotEnvFile.exists()) dotEnvFile.readLines().map { it.trim() } else emptyList()
+
+    val dotEnvFirestoreDatabaseId = dotEnvLines
+      .firstOrNull { it.startsWith("FIRESTORE_DATABASE_ID=") }
+      ?.substringAfter("=")
+      ?.trim()
+      ?.trim('"', '\'')
+      .orEmpty()
     val envFirestoreDatabaseId = (
       project.findProperty("FIRESTORE_DATABASE_ID")?.toString()
         ?: System.getenv("FIRESTORE_DATABASE_ID")
@@ -48,6 +45,23 @@ android {
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
     buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"$escapedFirestoreDatabaseId\"")
+
+    val dotEnvGithubReleaseRepo = dotEnvLines
+      .firstOrNull { it.startsWith("GITHUB_RELEASE_REPO=") }
+      ?.substringAfter("=")
+      ?.trim()
+      ?.trim('"', '\'')
+      .orEmpty()
+    val envGithubReleaseRepo = (
+      project.findProperty("GITHUB_RELEASE_REPO")?.toString()
+        ?: System.getenv("GITHUB_RELEASE_REPO")
+        ?: System.getenv("GITHUB_REPOSITORY")
+        ?: dotEnvGithubReleaseRepo
+    ).trim()
+    val escapedGithubReleaseRepo = envGithubReleaseRepo
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "GITHUB_RELEASE_REPO", "\"$escapedGithubReleaseRepo\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -120,6 +134,7 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("FIRESTORE_DATABASE_ID")
+  ignoreList.add("GITHUB_RELEASE_REPO")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

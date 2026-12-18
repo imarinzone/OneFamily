@@ -133,6 +133,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.AccountSectionType
 import com.example.data.model.BillReminder
+import com.example.data.update.AppUpdateUiState
+import com.example.data.update.GithubReleaseInfo
 import com.example.data.model.BudgetScope
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
@@ -2738,7 +2740,13 @@ fun HouseholdTabScreen(
     onDeleteLearnedRule: (String) -> Unit = {},
     onAddCustomExcludeKeyword: (String) -> Unit = {},
     onRemoveCustomExcludeKeyword: (String) -> Unit = {},
-    onClearDismissedRefunds: () -> Unit = {}
+    onClearDismissedRefunds: () -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdatesClick: () -> Unit = {},
+    onDownloadLatestUpdateClick: (GithubReleaseInfo) -> Unit = {},
+    onOpenReleasePageUrlClick: (String) -> Unit = {},
+    onSaveGithubReleaseRepoClick: (String) -> Unit = {},
+    onToggleAutoCheckUpdatesClick: (Boolean) -> Unit = {}
 ) {
     val clipboardManager = LocalClipboardManager.current
     val performHaptic = rememberAppHapticPerformer()
@@ -2866,6 +2874,8 @@ fun HouseholdTabScreen(
                 learnedRulesCount = uiState.learnedMerchantRules.size,
                 selfTransfersAutoExcluded = uiState.autoLearningSettings.autoExcludeSelfTransfersEnabled ||
                     uiState.autoLearningSettings.autoExcludeCardBillsEnabled,
+                appUpdateState = appUpdateState,
+                onDownloadLatestUpdateClick = onDownloadLatestUpdateClick,
                 onSelectCategory = { selectedCategory = it }
             )
         } else {
@@ -2962,6 +2972,16 @@ fun HouseholdTabScreen(
                 accountSummaries = uiState.accountSummaries,
                 currency = currency,
                 creditCardSpendRules = uiState.creditCardSpendRules,
+                onBackClick = { selectedCategory = null }
+            )
+
+            SettingsCategory.APP_UPDATES -> AppUpdatesSettingsPage(
+                updateState = appUpdateState,
+                onCheckNowClick = onCheckForUpdatesClick,
+                onDownloadLatestClick = onDownloadLatestUpdateClick,
+                onOpenReleasePageClick = onOpenReleasePageUrlClick,
+                onSaveGithubRepoClick = onSaveGithubReleaseRepoClick,
+                onToggleAutoCheck = onToggleAutoCheckUpdatesClick,
                 onBackClick = { selectedCategory = null }
             )
                 }

@@ -399,6 +399,7 @@ fun OneFamilyMainShell(
     )
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val smsSyncProgress by viewModel.smsSyncProgress.collectAsStateWithLifecycle()
     val smsSyncPeriodOption by viewModel.smsSyncPeriodOption.collectAsStateWithLifecycle()
     val smsSyncCustomRange by viewModel.smsSyncCustomRange.collectAsStateWithLifecycle()
@@ -408,6 +409,19 @@ fun OneFamilyMainShell(
     val tabs = OneFamilyNavTab.entries
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
     val currentTab = tabs[pagerState.currentPage]
+
+    val launchExternalUpdateUrl: (String) -> Unit = { url ->
+        val trimmed = url.trim()
+        if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(viewIntent) }
+                .onFailure {
+                    viewModel.notifyExternalLinkError("Unable to open browser for GitHub release download.")
+                }
+        }
+    }
 
     val wasResetAsFreshAccount = remember(currentUserId, currentUserEmail) {
         LocalAccountSessionManager.prepareUserLoginAfterAuth(
@@ -425,6 +439,11 @@ fun OneFamilyMainShell(
     LaunchedEffect(currentUserId, wasResetAsFreshAccount) {
         if (wasResetAsFreshAccount || !LocalAccountSessionManager.hasCompletedInitialSmsSync(context, currentUserId)) {
             showSmsSyncScreen = true
+        }
+    }
+    LaunchedEffect(showSmsSyncScreen, appUpdateState.repoSlug, appUpdateState.autoCheckEnabled) {
+        if (!showSmsSyncScreen && appUpdateState.autoCheckEnabled && appUpdateState.repoSlug.isNotBlank()) {
+            viewModel.maybeAutoCheckForAppUpdate(context)
         }
     }
     var hasReadSmsPermission by remember {
@@ -1266,6 +1285,22 @@ fun OneFamilyMainShell(
                                         },
                                         onClearDismissedRefunds = {
                                             viewModel.clearDismissedRefundSuggestions()
+                                        },
+                                        appUpdateState = appUpdateState,
+                                        onCheckForUpdatesClick = {
+                                            viewModel.checkForAppUpdate(context, force = true)
+                                        },
+                                        onDownloadLatestUpdateClick = { release ->
+                                            launchExternalUpdateUrl(release.preferredDownloadUrl)
+                                        },
+                                        onOpenReleasePageUrlClick = { url ->
+                                            launchExternalUpdateUrl(url)
+                                        },
+                                        onSaveGithubReleaseRepoClick = { repoInput ->
+                                            viewModel.updateGithubReleaseRepo(context, repoInput)
+                                        },
+                                        onToggleAutoCheckUpdatesClick = { enabled ->
+                                            viewModel.toggleAutoCheckUpdates(context, enabled)
                                         }
                                     )
                                 }
@@ -1825,6 +1860,25 @@ fun OneFamilyMainShell(
             onDismiss = { viewModel.dismissMerchantCategoryBatchPrompt() },
             onConfirm = { selectedIds ->
                 viewModel.confirmMerchantCategoryBatchUpdate(selectedIds)
+            }
+        )
+    }
+
+    val updatePromptRelease = appUpdateState.latestRelease
+    if (!showSmsSyncScreen && appUpdateState.shouldShowPromptDialog && updatePromptRelease != null) {
+        com.example.ui.screens.AppUpdateAvailableDialog(
+            updateState = appUpdateState,
+            release = updatePromptRelease,
+            onDownloadLatestClick = { rel ->
+                launchExternalUpdateUrl(rel.preferredDownloadUrl)
+                viewModel.dismissUpdatePrompt(context, rel.tagName)
+            },
+            onOpenReleasePageClick = { rel ->
+                launchExternalUpdateUrl(rel.htmlUrl)
+                viewModel.dismissUpdatePrompt(context, rel.tagName)
+            },
+            onDismissLaterClick = { tag ->
+                viewModel.dismissUpdatePrompt(context, tag)
             }
         )
     }

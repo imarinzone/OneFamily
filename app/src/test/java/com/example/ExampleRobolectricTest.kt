@@ -53,6 +53,10 @@ import com.example.data.model.WallpaperSettings
 import com.example.data.repository.OneFamilyRepository
 import com.example.data.sms.RawSmsRow
 import com.example.data.sms.SmsInboxReader
+import com.example.data.update.AppUpdateUiState
+import com.example.data.update.GithubHttpResponse
+import com.example.data.update.GithubReleaseChecker
+import com.example.data.update.GithubReleaseInfo
 import com.example.data.sms.TransactionNotificationHelper
 import androidx.compose.ui.geometry.Offset
 import com.example.ui.components.CategoryWheelOverlayHost
@@ -7271,6 +7275,210 @@ class ExampleRobolectricTest {
             composeTestRule.onAllNodesWithTag("axio_month_bar_fill_${janPeriod.year}_${janPeriod.month}", useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty()
         )
+    }
+
+    @Test
+    fun `test GithubReleaseChecker parses repo URLs, SemVer comparisons, and APK assets from release JSON`() = runBlocking {
+        assertEquals("arindam/OneFamily", GithubReleaseChecker.normalizeRepoSlug("arindam/OneFamily"))
+        assertEquals(
+            "arindam/OneFamily",
+            GithubReleaseChecker.normalizeRepoSlug("https://github.com/arindam/OneFamily/releases/latest")
+        )
+        assertEquals(
+            "arindam/OneFamily",
+            GithubReleaseChecker.normalizeRepoSlug("https://api.github.com/repos/arindam/OneFamily/releases/latest")
+        )
+        assertNull(GithubReleaseChecker.normalizeRepoSlug("invalid-single-segment"))
+
+        assertTrue(GithubReleaseChecker.isNewerVersion("v1.0.5", "1.0"))
+        assertTrue(GithubReleaseChecker.isNewerVersion("v1.10.0", "1.2.0"))
+        assertTrue(GithubReleaseChecker.isNewerVersion("v1.0.1-selfhost", "1.0"))
+        assertFalse(GithubReleaseChecker.isNewerVersion("v1.0.0", "1.0"))
+        assertFalse(GithubReleaseChecker.isNewerVersion("v1.0.0-beta.1", "1.0.0"))
+
+        val sampleJson = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "OneFamily v1.2.0",
+              "body": "## Highlights\n- **GitHub Updates**: Automatic release detection",
+              "html_url": "https://github.com/arindam/OneFamily/releases/tag/v1.2.0",
+              "published_at": "2026-12-17T08:30:00Z",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "OneFamily-v1.2.0-release.apk",
+                  "size": 25165824,
+                  "browser_download_url": "https://github.com/arindam/OneFamily/releases/download/v1.2.0/OneFamily-v1.2.0-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = GithubReleaseChecker.checkLatestRelease(
+            repoInput = "https://github.com/arindam/OneFamily/releases",
+            currentVersion = "1.0",
+            httpGet = { GithubHttpResponse(statusCode = 200, body = sampleJson) }
+        )
+        assertTrue(result.isSuccess)
+        val release = result.getOrThrow()
+        assertEquals("arindam/OneFamily", release.repoSlug)
+        assertEquals("v1.2.0", release.tagName)
+        assertTrue(release.isNewerAvailable)
+        assertEquals("OneFamily-v1.2.0-release.apk", release.apkFileName)
+        assertEquals(
+            "https://github.com/arindam/OneFamily/releases/download/v1.2.0/OneFamily-v1.2.0-release.apk",
+            release.preferredDownloadUrl
+        )
+    }
+
+    @Test
+    fun `test AppUpdateAvailableDialog prompts download and ViewModel dismisses popup while keeping update visible`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountSessionManager.signInWithUsernamePassword(app, "test", "pass")
+        val user = LocalAccountSessionManager.getCurrentUser(app)!!
+        LocalAccountSessionManager.setGithubReleaseRepo(app, "arindam/OneFamily")
+        LocalAccountSessionManager.setDismissedUpdateVersionTag(app, "")
+
+        val vm = OneFamilyViewModel(
+            repository = OneFamilyRepository(app),
+            smsInboxReader = SmsInboxReader(app),
+            currentUserId = user.uid,
+            currentUserName = user.displayName,
+            currentUserEmail = user.email
+        )
+        val fakeRelease = GithubReleaseInfo(
+            repoSlug = "arindam/OneFamily",
+            tagName = "v1.4.0",
+            versionName = "1.4.0",
+            releaseName = "OneFamily v1.4.0",
+            releaseNotes = "Highlights\n- Better charts\n- GitHub update alerts",
+            htmlUrl = "https://github.com/arindam/OneFamily/releases/tag/v1.4.0",
+            apkDownloadUrl = "https://github.com/arindam/OneFamily/releases/download/v1.4.0/OneFamily-v1.4.0-release.apk",
+            apkFileName = "OneFamily-v1.4.0-release.apk",
+            apkSizeBytes = 18_874_368L,
+            publishedAt = "2026-12-17T08:00:00Z",
+            isNewerAvailable = true
+        )
+        vm.releaseCheckExecutorForTests = { _, _ -> Result.success(fakeRelease) }
+
+        vm.maybeAutoCheckForAppUpdate(app)
+        runBlocking {
+            kotlinx.coroutines.withTimeout(3000L) {
+                vm.appUpdateState.first { it.hasUpdateAvailable }
+            }
+        }
+
+        val stateAfterCheck = vm.appUpdateState.value
+        assertTrue(stateAfterCheck.hasUpdateAvailable)
+        assertTrue(stateAfterCheck.shouldShowPromptDialog)
+
+        var downloadedUrl: String? = null
+        var dismissedTag: String? = null
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                com.example.ui.screens.AppUpdateAvailableDialog(
+                    updateState = stateAfterCheck,
+                    release = fakeRelease,
+                    onDownloadLatestClick = { downloadedUrl = it.preferredDownloadUrl },
+                    onOpenReleasePageClick = {},
+                    onDismissLaterClick = { tag ->
+                        dismissedTag = tag
+                        vm.dismissUpdatePrompt(app, tag)
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("app_update_prompt_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_update_download_button").performClick()
+        assertEquals(fakeRelease.apkDownloadUrl, downloadedUrl)
+
+        composeTestRule.onNodeWithTag("app_update_later_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("v1.4.0", dismissedTag)
+        assertFalse(vm.appUpdateState.value.shouldShowPromptDialog)
+        assertTrue(vm.appUpdateState.value.hasUpdateAvailable)
+    }
+
+    @Test
+    fun `test Settings hub banner and App Updates page display GitHub release update and download actions`() {
+        val fakeRelease = GithubReleaseInfo(
+            repoSlug = "arindam/OneFamily",
+            tagName = "v1.5.0",
+            versionName = "1.5.0",
+            releaseName = "OneFamily v1.5.0",
+            releaseNotes = "- Faster SMS sync\n- GitHub release updater",
+            htmlUrl = "https://github.com/arindam/OneFamily/releases/tag/v1.5.0",
+            apkDownloadUrl = "https://github.com/arindam/OneFamily/releases/download/v1.5.0/OneFamily-v1.5.0-release.apk",
+            apkFileName = "OneFamily-v1.5.0-release.apk",
+            apkSizeBytes = 20_971_520L,
+            publishedAt = "2026-12-17T09:00:00Z",
+            isNewerAvailable = true
+        )
+        val updateState = AppUpdateUiState(
+            repoSlug = "arindam/OneFamily",
+            currentVersionName = "1.0",
+            currentVersionCode = 1,
+            latestRelease = fakeRelease,
+            autoCheckEnabled = true
+        )
+
+        var downloadedInSettings: GithubReleaseInfo? = null
+        var openedReleaseUrl: String? = null
+        var checkedNow = false
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                HouseholdTabScreen(
+                    uiState = OneFamilyDashboardUiState(
+                        isLoading = false,
+                        userProfile = UserProfile(uid = "u_upd", displayName = "Arindam", currencySymbol = "₹")
+                    ),
+                    currentUserName = "Arindam",
+                    currentUserEmail = "arindamzipper@gmail.com",
+                    onCreateHousehold = { _, _ -> },
+                    onJoinByCode = {},
+                    onInviteByEmail = {},
+                    onAcceptEmailInvite = {},
+                    appUpdateState = updateState,
+                    onCheckForUpdatesClick = { checkedNow = true },
+                    onDownloadLatestUpdateClick = { downloadedInSettings = it },
+                    onOpenReleasePageUrlClick = { openedReleaseUrl = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Settings hub shows both the prominent top update banner AND the App Updates row with NEW badge
+        composeTestRule.onNodeWithTag("settings_hub_update_banner_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_category_list")
+            .performScrollToNode(hasTestTag("settings_category_row_app_updates"))
+        composeTestRule.onNodeWithTag("settings_category_row_app_updates").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_app_updates_new_badge", useUnmergedTree = true).assertExists()
+
+        // 2. Open App Updates page -> shows status card, download button, release page button, and check now button
+        composeTestRule.onNodeWithTag("settings_category_row_app_updates").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("settings_category_page_title")
+            .assertIsDisplayed()
+            .assertTextEquals("App Updates")
+        composeTestRule.onNodeWithTag("settings_app_update_status_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_update_download_button").performClick()
+        assertEquals(fakeRelease, downloadedInSettings)
+
+        composeTestRule.onNodeWithTag("settings_update_release_page_button").performClick()
+        assertEquals(fakeRelease.htmlUrl, openedReleaseUrl)
+
+        composeTestRule.onNodeWithTag("settings_check_updates_button").performClick()
+        assertTrue(checkedNow)
+
+        composeTestRule.onNodeWithTag("app_updates_settings_list")
+            .performScrollToNode(hasTestTag("settings_github_repo_card"))
+        composeTestRule.onNodeWithTag("settings_github_repo_card").assertIsDisplayed()
     }
 }
 

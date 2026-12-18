@@ -364,12 +364,23 @@ jobs:
         shell: bash
         env:
           HIDE_MOCK_USER_LOGIN: 'true'
+          APP_VERSION_NAME: ${{ steps.version.outputs.version }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          GITHUB_RELEASE_REPO: ${{ github.repository }}
         run: |
           if [[ -f "./gradlew" && -f "gradle/wrapper/gradle-wrapper.jar" ]]; then
             chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon --no-configuration-cache --stacktrace
+            ./gradlew assembleRelease \
+              -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+              -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+              -PGITHUB_RELEASE_REPO="${GITHUB_RELEASE_REPO}" \
+              --no-daemon --no-configuration-cache --stacktrace
           else
-            gradle assembleRelease --no-daemon --no-configuration-cache --stacktrace
+            gradle assembleRelease \
+              -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+              -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+              -PGITHUB_RELEASE_REPO="${GITHUB_RELEASE_REPO}" \
+              --no-daemon --no-configuration-cache --stacktrace
           fi
 
       - name: Prepare Release APK & SHA-256 Checksum

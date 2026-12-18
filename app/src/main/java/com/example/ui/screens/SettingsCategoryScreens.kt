@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -126,6 +127,8 @@ import com.example.data.model.WallpaperColorAccent
 import com.example.data.model.WallpaperDensity
 import com.example.data.model.WallpaperPatternStyle
 import com.example.data.model.WallpaperSettings
+import com.example.data.update.AppUpdateUiState
+import com.example.data.update.GithubReleaseInfo
 import com.example.ui.components.AddEditCreditCardRuleDialog
 import com.example.ui.components.AppTimePickerDialog
 import com.example.ui.components.CreditCardAdvancedRulesCard
@@ -166,7 +169,8 @@ enum class SettingsCategory(
     SMS_SYNC("SMS Sync", Icons.Default.Sync),
     LEARNED_RULES("Learned Rules", Icons.Default.Rule),
     CURRENCY_DATA("Currency & Export", Icons.Default.CurrencyExchange),
-    ADVANCED("Advanced", Icons.Outlined.Tune)
+    ADVANCED("Advanced", Icons.Outlined.Tune),
+    APP_UPDATES("App Updates", Icons.Default.SystemUpdate)
 }
 
 @Composable
@@ -184,6 +188,8 @@ internal fun SettingsCategoryListPage(
     expertModeEnabled: Boolean,
     learnedRulesCount: Int = 0,
     selfTransfersAutoExcluded: Boolean = true,
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onDownloadLatestUpdateClick: (GithubReleaseInfo) -> Unit = {},
     onSelectCategory: (SettingsCategory) -> Unit
 ) {
     val dimens = LocalAppDimens.current
@@ -208,6 +214,16 @@ internal fun SettingsCategoryListPage(
                     .padding(top = 6.dp, bottom = 18.dp)
                     .testTag("settings_hub_title")
             )
+        }
+
+        if (appUpdateState.hasUpdateAvailable) {
+            item {
+                SettingsHubUpdateBannerCard(
+                    updateState = appUpdateState,
+                    onOpenUpdatesSettings = { onSelectCategory(SettingsCategory.APP_UPDATES) },
+                    onDownloadLatestClick = onDownloadLatestUpdateClick
+                )
+            }
         }
 
         itemsIndexed(categories, key = { _, category -> category.name }) { index, category ->
@@ -252,6 +268,19 @@ internal fun SettingsCategoryListPage(
                     "Card targets, custom limits & diagnostics enabled"
                 } else {
                     "Card spend targets, custom limits & diagnostics"
+                }
+                SettingsCategory.APP_UPDATES -> {
+                    val release = appUpdateState.latestRelease
+                    when {
+                        release != null && release.isNewerAvailable ->
+                            "New ${release.tagName} available · Installed v${appUpdateState.currentVersionName}"
+                        release != null ->
+                            "v${appUpdateState.currentVersionName} · Up to date (${release.repoSlug})"
+                        appUpdateState.repoSlug.isNotBlank() ->
+                            "v${appUpdateState.currentVersionName} · GitHub: ${appUpdateState.repoSlug}"
+                        else ->
+                            "v${appUpdateState.currentVersionName} · Check GitHub Releases"
+                    }
                 }
             }
 
@@ -310,6 +339,22 @@ internal fun SettingsCategoryListPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (category == SettingsCategory.APP_UPDATES && appUpdateState.hasUpdateAvailable) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("settings_app_updates_new_badge")
+                        ) {
+                            Text(
+                                text = "NEW",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
 
                     Icon(

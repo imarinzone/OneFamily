@@ -71,6 +71,10 @@ object LocalAccountSessionManager {
     private const val KEY_LEARNED_MERCHANT_RULES = "learned_merchant_rules_json"
     private const val KEY_AUTO_LEARNING_SETTINGS = "auto_learning_settings_json"
     private const val KEY_CREDIT_CARD_SPEND_RULES = "credit_card_spend_rules_json"
+    private const val KEY_GITHUB_RELEASE_REPO = "github_release_repo"
+    private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_enabled"
+    private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_version_tag"
+    private const val KEY_LAST_UPDATE_CHECK_MILLIS = "last_update_check_millis"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -171,6 +175,20 @@ object LocalAccountSessionManager {
     private val _creditCardSpendRules = MutableStateFlow<List<CreditCardSpendRule>>(emptyList())
     val creditCardSpendRules: StateFlow<List<CreditCardSpendRule>> = _creditCardSpendRules.asStateFlow()
 
+    private val _githubReleaseRepo = MutableStateFlow(
+        com.example.data.update.GithubReleaseChecker.normalizeRepoSlug(com.example.BuildConfig.GITHUB_RELEASE_REPO).orEmpty()
+    )
+    val githubReleaseRepo: StateFlow<String> = _githubReleaseRepo.asStateFlow()
+
+    private val _autoCheckUpdatesEnabled = MutableStateFlow(true)
+    val autoCheckUpdatesEnabled: StateFlow<Boolean> = _autoCheckUpdatesEnabled.asStateFlow()
+
+    private val _dismissedUpdateVersionTag = MutableStateFlow("")
+    val dismissedUpdateVersionTag: StateFlow<String> = _dismissedUpdateVersionTag.asStateFlow()
+
+    private val _lastUpdateCheckMillis = MutableStateFlow(0L)
+    val lastUpdateCheckMillis: StateFlow<Long> = _lastUpdateCheckMillis.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
 
@@ -212,6 +230,20 @@ object LocalAccountSessionManager {
             _learnedMerchantRules.value = decodeLearnedMerchantRules(prefs.getString(KEY_LEARNED_MERCHANT_RULES, null))
             _autoLearningSettings.value = decodeAutoLearningSettings(prefs.getString(KEY_AUTO_LEARNING_SETTINGS, null))
             _creditCardSpendRules.value = decodeCreditCardSpendRules(prefs.getString(KEY_CREDIT_CARD_SPEND_RULES, null))
+            val buildDefaultRepo = com.example.data.update.GithubReleaseChecker
+                .normalizeRepoSlug(com.example.BuildConfig.GITHUB_RELEASE_REPO)
+                .orEmpty()
+            val storedRepo = if (prefs.contains(KEY_GITHUB_RELEASE_REPO)) {
+                prefs.getString(KEY_GITHUB_RELEASE_REPO, "").orEmpty()
+            } else {
+                buildDefaultRepo
+            }
+            _githubReleaseRepo.value = storedRepo.ifBlank {
+                if (!prefs.contains(KEY_GITHUB_RELEASE_REPO)) buildDefaultRepo else ""
+            }
+            _autoCheckUpdatesEnabled.value = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+            _dismissedUpdateVersionTag.value = prefs.getString(KEY_DISMISSED_UPDATE_TAG, "").orEmpty()
+            _lastUpdateCheckMillis.value = prefs.getLong(KEY_LAST_UPDATE_CHECK_MILLIS, 0L)
             initialized = true
 
             // Auto-upgrade any already signed-in built-in mock user session so Mock Family data appears immediately
@@ -890,6 +922,37 @@ object LocalAccountSessionManager {
         ensureInitialized(context)
         _hapticFeedbackEnabled.value = enabled
         prefs(context).edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled).apply()
+    }
+
+    fun setGithubReleaseRepo(context: Context, repoInput: String): String {
+        ensureInitialized(context)
+        val normalized = if (repoInput.isBlank()) {
+            ""
+        } else {
+            com.example.data.update.GithubReleaseChecker.normalizeRepoSlug(repoInput).orEmpty()
+        }
+        _githubReleaseRepo.value = normalized
+        prefs(context).edit().putString(KEY_GITHUB_RELEASE_REPO, normalized).apply()
+        return normalized
+    }
+
+    fun setAutoCheckUpdatesEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _autoCheckUpdatesEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+    }
+
+    fun setDismissedUpdateVersionTag(context: Context, tagName: String) {
+        ensureInitialized(context)
+        val cleanTag = tagName.trim()
+        _dismissedUpdateVersionTag.value = cleanTag
+        prefs(context).edit().putString(KEY_DISMISSED_UPDATE_TAG, cleanTag).apply()
+    }
+
+    fun setLastUpdateCheckMillis(context: Context, timestampMillis: Long) {
+        ensureInitialized(context)
+        _lastUpdateCheckMillis.value = timestampMillis
+        prefs(context).edit().putLong(KEY_LAST_UPDATE_CHECK_MILLIS, timestampMillis).apply()
     }
 
     fun extractFirstEmojiCluster(raw: String): String {
