@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -29,7 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -43,65 +47,85 @@ val PredictiveBackEmphasizedDecelerateEasing = CubicBezierEasing(0.05f, 0.7f, 0.
 val PredictiveBackEmphasizedAccelerateEasing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
 /**
- * Official Android Predictive Back screen transition spec for [androidx.compose.animation.AnimatedContent]:
+ * Native Android Material 3 shared-axis / activity transition for [androidx.compose.animation.AnimatedContent]:
  * - On back (`isPop = true`):
- *   - Exiting screen scales down from 100% -> 90% and fades out by the 35% progress threshold (105ms of 300ms).
- *   - Entering (previous) screen settles from 108% -> 100% and fades in starting at the 35% threshold.
+ *   - Previous page stays immediately visible in the background (`delayMillis = 0`), gently settling
+ *     from 94% -> 100% scale and -14% -> 0% horizontal parallax.
+ *   - Foreground popped page stays visually on top (`targetContentZIndex = -1f`) and glides smoothly
+ *     off to the right while fading cleanly.
  * - On forward navigation (`isPop = false`):
- *   - Incoming screen scales cleanly from 92% -> 100% with fade-through.
- *   - Previous screen subtly scales up (100% -> 105%) and fades out.
+ *   - Incoming screen slides cleanly in from the right on top (`targetContentZIndex = 1f`).
+ *   - Previous screen shifts subtly left (-10%) and recedes slightly (95%) behind the new surface.
  */
 fun predictiveBackContentTransform(isPop: Boolean): ContentTransform {
     return if (isPop) {
-        val enter = scaleIn(
-            initialScale = 1.08f,
+        val enter = slideInHorizontally(
             animationSpec = tween(
-                durationMillis = 300,
+                durationMillis = 280,
+                easing = PredictiveBackEmphasizedDecelerateEasing
+            ),
+            initialOffsetX = { fullWidth -> -(fullWidth * 0.14f).roundToInt() }
+        ) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = tween(
+                durationMillis = 280,
                 easing = PredictiveBackEmphasizedDecelerateEasing
             )
         ) + fadeIn(
+            initialAlpha = 0.70f,
             animationSpec = tween(
-                durationMillis = 195,
-                delayMillis = 105
+                durationMillis = 220,
+                easing = PredictiveBackEmphasizedDecelerateEasing
             )
         )
-        val exit = scaleOut(
-            targetScale = 0.90f,
+        val exit = slideOutHorizontally(
             animationSpec = tween(
-                durationMillis = 250,
-                easing = PredictiveBackEmphasizedAccelerateEasing
-            )
+                durationMillis = 280,
+                easing = PredictiveBackEmphasizedDecelerateEasing
+            ),
+            targetOffsetX = { fullWidth -> (fullWidth * 0.94f).roundToInt() }
         ) + fadeOut(
             animationSpec = tween(
-                durationMillis = 105
+                durationMillis = 200,
+                delayMillis = 60,
+                easing = PredictiveBackEmphasizedAccelerateEasing
             )
         )
         (enter togetherWith exit).apply {
-            // Keep the exiting foreground screen visually on top while shrinking & fading through.
-            targetContentZIndex = 0f
+            // Keep the exiting foreground page above the entering previous page underneath.
+            targetContentZIndex = -1f
         }
     } else {
-        val enter = scaleIn(
-            initialScale = 0.92f,
+        val enter = slideInHorizontally(
             animationSpec = tween(
                 durationMillis = 300,
                 easing = PredictiveBackEmphasizedDecelerateEasing
-            )
+            ),
+            initialOffsetX = { fullWidth -> (fullWidth * 0.24f).roundToInt() }
         ) + fadeIn(
+            initialAlpha = 0.20f,
             animationSpec = tween(
-                durationMillis = 210,
-                delayMillis = 70
+                durationMillis = 220,
+                easing = PredictiveBackEmphasizedDecelerateEasing
             )
         )
-        val exit = scaleOut(
-            targetScale = 1.05f,
+        val exit = slideOutHorizontally(
             animationSpec = tween(
-                durationMillis = 250,
-                easing = PredictiveBackEmphasizedAccelerateEasing
+                durationMillis = 280,
+                easing = PredictiveBackEmphasizedDecelerateEasing
+            ),
+            targetOffsetX = { fullWidth -> -(fullWidth * 0.10f).roundToInt() }
+        ) + scaleOut(
+            targetScale = 0.95f,
+            animationSpec = tween(
+                durationMillis = 280,
+                easing = PredictiveBackEmphasizedDecelerateEasing
             )
         ) + fadeOut(
+            targetAlpha = 0.40f,
             animationSpec = tween(
-                durationMillis = 100
+                durationMillis = 240,
+                easing = PredictiveBackEmphasizedAccelerateEasing
             )
         )
         (enter togetherWith exit).apply {
@@ -111,22 +135,20 @@ fun predictiveBackContentTransform(isPop: Boolean): ContentTransform {
 }
 
 /**
- * Wraps an in-app screen or sub-destination with live Android Predictive Back gesture preview
- * following official Android design specs:
- * - Intercepts back gesture progress via [PredictiveBackHandler] only when [enabled] is true
- *   (when false at root, system back-to-home predictive animation runs natively).
- * - Scales the surface smoothly down toward 90% with `STANDARD_DECELERATE` easing.
- * - Shifts horizontally away from the active swipe edge leaving an 8dp margin:
- *   `((width / 20) - 8dp)`.
- * - Shifts vertically with soft deceleration bounded within `((height / 20) - 8dp)`.
- * - Detaches edge-to-edge corners into 28dp Material rounded corners with subtle elevation.
- * - Smoothly springs back to edge-to-edge full scale if the user cancels the back gesture.
+ * Wraps an in-app screen or sub-destination with live Android Predictive Back gesture preview:
+ * - Intercepts back gesture progress via [PredictiveBackHandler] only when [enabled] is true.
+ * - When [opaqueBackdrop] is true, wraps the foreground page in an opaque themed surface so it
+ *   cleanly covers the underlying page during horizontal back/forward transitions.
+ * - When [backgroundPreview] is supplied and a live predictive swipe is in progress, renders the
+ *   previous page behind the shrinking/sliding foreground card (without duplicate test semantics).
  */
 @Composable
 fun PredictiveBackSurface(
     enabled: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    opaqueBackdrop: Boolean = false,
+    backgroundPreview: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val resetScope = rememberCoroutineScope()
@@ -189,16 +211,38 @@ fun PredictiveBackSurface(
 
     val progress = backProgress.value.coerceIn(0f, 1f)
     val scrimColor = if (progress > 0.001f) {
-        MaterialTheme.colorScheme.scrim.copy(alpha = 0.14f * (1f - progress * 0.5f))
+        MaterialTheme.colorScheme.scrim.copy(alpha = 0.22f * (1f - progress * 0.55f))
     } else {
         Color.Transparent
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(scrimColor)
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        if (progress > 0.001f && backgroundPreview != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {}
+                    .graphicsLayer {
+                        val bgScale = 0.94f + 0.06f * progress
+                        scaleX = bgScale
+                        scaleY = bgScale
+                        alpha = 0.72f + 0.28f * progress
+                    }
+            ) {
+                AppDecoratedBackground(modifier = Modifier.fillMaxSize()) {
+                    backgroundPreview()
+                }
+            }
+        }
+
+        if (progress > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor)
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -227,7 +271,13 @@ fun PredictiveBackSurface(
                     }
                 }
         ) {
-            content()
+            if (opaqueBackdrop) {
+                AppDecoratedBackground(modifier = Modifier.fillMaxSize()) {
+                    content()
+                }
+            } else {
+                content()
+            }
         }
     }
 }

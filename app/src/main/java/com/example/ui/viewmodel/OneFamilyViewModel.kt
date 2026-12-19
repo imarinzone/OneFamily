@@ -1163,6 +1163,7 @@ class OneFamilyViewModel(
         untrackedVirtualIds: Set<String> = emptySet(),
         fcmSettings: FcmPushSettings = FcmPushSettings(),
         creditCardRules: List<CreditCardSpendRule> = emptyList(),
+        sectionOrder: List<AccountSectionType> = LocalAccountSessionManager.accountSectionOrder.value,
         nowMillis: Long = System.currentTimeMillis()
     ): List<AccountSpendSummary> {
         fun matchSavedAccount(tx: ExpenseTransaction): FinancialAccount? {
@@ -1293,12 +1294,6 @@ class OneFamilyViewModel(
         }
 
         val allAccounts = savedAccounts + virtualAccounts.values
-        val sectionOrder = listOf(
-            AccountSectionType.WALLET,
-            AccountSectionType.BANK,
-            AccountSectionType.DEBIT_CARD,
-            AccountSectionType.CREDIT_CARD
-        )
 
         return allAccounts.map { acc ->
             val sec = AccountSectionType.fromAccount(acc)
@@ -1378,23 +1373,25 @@ class OneFamilyViewModel(
         val rules: List<LearnedMerchantRule>,
         val settings: AutoLearningSettings,
         val ccRules: List<CreditCardSpendRule>,
-        val defaultToFamily: Boolean
+        val defaultToFamily: Boolean,
+        val accountSectionOrder: List<AccountSectionType>
     )
 
     private val autoLearningStateFlow = combine(
         LocalAccountSessionManager.learnedMerchantRules,
         LocalAccountSessionManager.autoLearningSettings,
         LocalAccountSessionManager.creditCardSpendRules,
-        LocalAccountSessionManager.defaultTransactionsToFamily
-    ) { rules, settings, ccRules, defaultToFamily ->
-        LearningAndRoutingBundle(rules, settings, ccRules, defaultToFamily)
+        LocalAccountSessionManager.defaultTransactionsToFamily,
+        LocalAccountSessionManager.accountSectionOrder
+    ) { rules, settings, ccRules, defaultToFamily, accountSectionOrder ->
+        LearningAndRoutingBundle(rules, settings, ccRules, defaultToFamily, accountSectionOrder)
     }
 
     val uiState: StateFlow<OneFamilyDashboardUiState> = combine(
         coreDataFlow,
         filterStateFlow,
         autoLearningStateFlow
-    ) { core, filter, (learnedRules, learningSettings, ccRules, defaultToFamily) ->
+    ) { core, filter, (learnedRules, learningSettings, ccRules, defaultToFamily, accountSectionOrder) ->
         val householdEnabled = filter.householdFeatureEnabled
         val effectiveScope = if (!householdEnabled) BudgetScope.PERSONAL_ONLY else filter.scope
 
@@ -1735,6 +1732,7 @@ class OneFamilyViewModel(
             untrackedVirtualIds = filter.untrackedVirtualIds,
             fcmSettings = filter.fcmSettings,
             creditCardRules = ccRules,
+            sectionOrder = accountSectionOrder,
             nowMillis = nowMillis
         )
 
@@ -2122,6 +2120,16 @@ class OneFamilyViewModel(
         )
         val json = com.example.data.export.SettingsAndRulesBackupManager.encodeToJson(payload)
         return json to payload
+    }
+
+    fun captureFullStoredDataExport(context: Context): com.example.data.export.FullDataExportSummary {
+        val appCtx = repository.getAppContext() ?: context.applicationContext
+        return com.example.data.export.FullDataExporter.captureAndEncodeAllStoredData(
+            context = appCtx,
+            uiState = uiState.value,
+            smsSyncPeriodOption = _smsSyncPeriodOption.value,
+            smsSyncCustomRange = _smsSyncCustomRange.value
+        )
     }
 
     fun importSettingsAndRulesBackup(

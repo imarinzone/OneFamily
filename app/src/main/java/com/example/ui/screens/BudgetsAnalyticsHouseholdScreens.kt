@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
@@ -981,21 +982,6 @@ fun HomeTabScreen(
             }
         }
 
-        // 3b. Cashback / Refund Spend-Linking Suggestion Banner (Always asks user before linking)
-        if (uiState.refundSuggestions.isNotEmpty()) {
-            item(key = "home_refund_suggestion_banner") {
-                RefundSuggestionHomeBanner(
-                    suggestions = uiState.refundSuggestions,
-                    currencySymbol = currency,
-                    onReviewAndLink = onReviewRefundSuggestion,
-                    onDismissSuggestion = onDismissRefundSuggestion,
-                    modifier = Modifier
-                        .padding(horizontal = dimens.horizontalPadding)
-                        .padding(bottom = 12.dp)
-                )
-            }
-        }
-
         // 4. Quick Undo Bar on Home Screen when a transaction was just swiped
         if (uiState.canUndoLastAction) {
             item {
@@ -1701,7 +1687,7 @@ fun AllTransactionsScreen(
     onSelectSortOrder: (String) -> Unit = {},
     onClearFilters: () -> Unit = {},
     onExportCsvClick: () -> Unit = {},
-    onAddTransactionClick: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onAddTransactionClick: () -> Unit = {},
     onEditMonthlyBudget: () -> Unit = {},
     onAddCustomCategoryClick: () -> Unit = {},
     onSaveCategoryBudgetInline: (String, Double) -> Unit = { _, _ -> },
@@ -1748,12 +1734,9 @@ fun AllTransactionsScreen(
     val txTitleById = remember(uiState.allScopedExpenses) {
         uiState.allScopedExpenses.associate { it.id to it.title }
     }
-    val suggestedRefundIds = remember(uiState.refundSuggestions) {
-        uiState.refundSuggestions.map { it.refundTransaction.id }.toSet()
-    }
 
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
-    var monthStripVisible by rememberSaveable { mutableStateOf(true) }
+    var monthStripVisible by rememberSaveable { mutableStateOf(false) }
     var showCustomRangePicker by rememberSaveable { mutableStateOf(false) }
     var selectedSubTab by rememberSaveable { mutableStateOf(TransactionPageSubTab.TRANSACTIONS) }
     var editingBudgetForCategory by remember { mutableStateOf<Pair<String, Double>?>(null) }
@@ -1822,9 +1805,13 @@ fun AllTransactionsScreen(
                         )
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = if (monthStripVisible) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
                             modifier = Modifier
-                                .heightIn(min = 42.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(50))
                                 .clickable {
                                     performHaptic()
@@ -1833,16 +1820,19 @@ fun AllTransactionsScreen(
                                 .testTag("all_transactions_period_dropdown_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "${uiState.filteredExpenses.size} items",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                Icon(
+                                    imageVector = Icons.Default.BarChart,
+                                    contentDescription = "Monthly Spend Bars",
+                                    tint = if (monthStripVisible) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Icon(
                                     imageVector = if (monthStripVisible) {
@@ -1851,7 +1841,11 @@ fun AllTransactionsScreen(
                                         Icons.Default.ExpandMore
                                     },
                                     contentDescription = "Toggle Monthly Spend Bars",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (monthStripVisible) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1896,12 +1890,6 @@ fun AllTransactionsScreen(
                             contentDescription = "Export CSV",
                             onClick = onExportCsvClick,
                             modifier = Modifier.testTag("all_transactions_export_csv_button")
-                        )
-                        CircularTonalIconButton(
-                            icon = Icons.Default.Add,
-                            contentDescription = "Add Transaction",
-                            onClick = onAddTransactionClick,
-                            modifier = Modifier.testTag("all_transactions_add_button")
                         )
                     }
                 }
@@ -2314,7 +2302,7 @@ fun AllTransactionsScreen(
                                     availableCategories = uiState.availableCategories,
                                     onTagClick = { clickedTag -> onSelectTag(clickedTag) },
                                     linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
-                                    hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                    hasRefundSuggestion = false,
                                     onLinkRefund = { onLinkRefundTransaction(expense) },
                                     onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                         { onUnlinkRefundTransaction(expense) }
@@ -2430,7 +2418,7 @@ fun AllTransactionsScreen(
                                     availableCategories = uiState.availableCategories,
                                     onTagClick = { clickedTag -> onSelectTag(clickedTag) },
                                     linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
-                                    hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                    hasRefundSuggestion = false,
                                     onLinkRefund = { onLinkRefundTransaction(expense) },
                                     onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                         { onUnlinkRefundTransaction(expense) }
@@ -2454,20 +2442,6 @@ fun AllTransactionsScreen(
             }
 
             TransactionPageSubTab.TRANSACTIONS -> {
-                if (uiState.refundSuggestions.isNotEmpty()) {
-                    item(key = "transactions_refund_suggestion_banner") {
-                        RefundSuggestionHomeBanner(
-                            suggestions = uiState.refundSuggestions,
-                            currencySymbol = currency,
-                            onReviewAndLink = onReviewRefundSuggestion,
-                            onDismissSuggestion = onDismissRefundSuggestion,
-                            modifier = Modifier
-                                .padding(horizontal = dimens.horizontalPadding)
-                                .padding(bottom = 10.dp)
-                        )
-                    }
-                }
-
                 // Circular Spend / Budget Ring Gauge + Clickable Income | Budget Summary
                 item {
                     CircularSpendBudgetRingGauge(
@@ -2644,7 +2618,7 @@ fun AllTransactionsScreen(
                                 availableCategories = uiState.availableCategories,
                                 onTagClick = { clickedTag -> onSelectTag(clickedTag) },
                                 linkedRefundOriginTitle = expense.refundOfTransactionId.takeIf { it.isNotBlank() }?.let { txTitleById[it] },
-                                hasRefundSuggestion = expense.id in suggestedRefundIds,
+                                hasRefundSuggestion = false,
                                 onLinkRefund = { onLinkRefundTransaction(expense) },
                                 onUnlinkRefund = if (expense.hasLinkedRefund || expense.isLinkedRefundCredit) {
                                     { onUnlinkRefundTransaction(expense) }
@@ -2719,6 +2693,7 @@ fun HouseholdTabScreen(
     onSelectSmsSyncPeriod: (SmsSyncPeriodOption) -> Unit = {},
     onSelectSmsSyncCustomRange: (Long, Long) -> Unit = { _, _ -> },
     onExportCsvClick: () -> Unit = {},
+    onFullDataExportClick: () -> Unit = {},
     onSettingsBackupClick: () -> Unit = {},
     onSendTestFcmAlertClick: () -> Unit = {},
     onRunStabilityCheckClick: () -> Unit = {},
@@ -2741,6 +2716,8 @@ fun HouseholdTabScreen(
     onAddCustomExcludeKeyword: (String) -> Unit = {},
     onRemoveCustomExcludeKeyword: (String) -> Unit = {},
     onClearDismissedRefunds: () -> Unit = {},
+    onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
+    onDismissRefundSuggestion: (String) -> Unit = {},
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onCheckForUpdatesClick: () -> Unit = {},
     onDownloadLatestUpdateClick: (GithubReleaseInfo) -> Unit = {},
@@ -2851,6 +2828,31 @@ fun HouseholdTabScreen(
         )
     }
 
+    val settingsHubContent: @Composable () -> Unit = {
+        SettingsCategoryListPage(
+            displayName = displayName,
+            currentUserEmail = currentUserEmail,
+            isDarkActive = isDarkActive,
+            householdFeatureEnabled = householdFeatureEnabled,
+            activeHouseholdName = uiState.household?.name,
+            joinedHouseholdName = uiState.joinedHousehold?.name ?: uiState.household?.name,
+            defaultTransactionsToFamily = defaultTransactionsToFamily,
+            smsSyncPeriodOption = smsSyncPeriodOption,
+            smsSyncCustomRange = smsSyncCustomRange,
+            currency = currency,
+            expertModeEnabled = expertFeatureFlags.expertModeEnabled,
+            learnedRulesCount = uiState.learnedMerchantRules.size,
+            selfTransfersAutoExcluded = uiState.autoLearningSettings.autoExcludeSelfTransfersEnabled ||
+                uiState.autoLearningSettings.autoExcludeCardBillsEnabled,
+            refundSuggestions = uiState.refundSuggestions,
+            onReviewRefundSuggestion = onReviewRefundSuggestion,
+            onDismissRefundSuggestion = onDismissRefundSuggestion,
+            appUpdateState = appUpdateState,
+            onDownloadLatestUpdateClick = onDownloadLatestUpdateClick,
+            onSelectCategory = { selectedCategory = it }
+        )
+    }
+
     AnimatedContent(
         targetState = selectedCategory,
         transitionSpec = {
@@ -2859,30 +2861,16 @@ fun HouseholdTabScreen(
         label = "settings_category_navigation"
     ) { activeCategory ->
         if (activeCategory == null) {
-            SettingsCategoryListPage(
-                displayName = displayName,
-                currentUserEmail = currentUserEmail,
-                isDarkActive = isDarkActive,
-                householdFeatureEnabled = householdFeatureEnabled,
-                activeHouseholdName = uiState.household?.name,
-                joinedHouseholdName = uiState.joinedHousehold?.name ?: uiState.household?.name,
-                defaultTransactionsToFamily = defaultTransactionsToFamily,
-                smsSyncPeriodOption = smsSyncPeriodOption,
-                smsSyncCustomRange = smsSyncCustomRange,
-                currency = currency,
-                expertModeEnabled = expertFeatureFlags.expertModeEnabled,
-                learnedRulesCount = uiState.learnedMerchantRules.size,
-                selfTransfersAutoExcluded = uiState.autoLearningSettings.autoExcludeSelfTransfersEnabled ||
-                    uiState.autoLearningSettings.autoExcludeCardBillsEnabled,
-                appUpdateState = appUpdateState,
-                onDownloadLatestUpdateClick = onDownloadLatestUpdateClick,
-                onSelectCategory = { selectedCategory = it }
-            )
+            com.example.ui.components.AppDecoratedBackground(modifier = Modifier.fillMaxSize()) {
+                settingsHubContent()
+            }
         } else {
             PredictiveBackSurface(
                 enabled = true,
                 onBack = { selectedCategory = null },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                opaqueBackdrop = true,
+                backgroundPreview = settingsHubContent
             ) {
                 when (activeCategory) {
 
@@ -2947,6 +2935,10 @@ fun HouseholdTabScreen(
                 rules = uiState.learnedMerchantRules,
                 settings = uiState.autoLearningSettings,
                 availableCategories = uiState.availableCategories,
+                refundSuggestions = uiState.refundSuggestions,
+                currencySymbol = currency,
+                onReviewRefundSuggestion = onReviewRefundSuggestion,
+                onDismissRefundSuggestion = onDismissRefundSuggestion,
                 onUpdateSettings = onUpdateAutoLearningSettings,
                 onUpsertRule = onUpsertLearnedRule,
                 onToggleRuleEnabled = onToggleLearnedRuleEnabled,
@@ -2962,6 +2954,7 @@ fun HouseholdTabScreen(
                 currency = currency,
                 onUpdatePreferredCurrency = onUpdatePreferredCurrency,
                 onExportCsvClick = onExportCsvClick,
+                onFullDataExportClick = onFullDataExportClick,
                 onSettingsBackupClick = onSettingsBackupClick,
                 onBackClick = { selectedCategory = null }
             )

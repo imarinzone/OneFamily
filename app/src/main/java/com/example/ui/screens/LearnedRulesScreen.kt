@@ -114,6 +114,10 @@ fun LearnedRulesSettingsPage(
     rules: List<LearnedMerchantRule>,
     settings: AutoLearningSettings,
     availableCategories: List<String>,
+    refundSuggestions: List<RefundLinkSuggestion> = emptyList(),
+    currencySymbol: String = "₹",
+    onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
+    onDismissRefundSuggestion: (String) -> Unit = {},
     onUpdateSettings: (AutoLearningSettings) -> Unit,
     onUpsertRule: (LearnedMerchantRule) -> Unit,
     onToggleRuleEnabled: (String, Boolean) -> Unit,
@@ -222,6 +226,18 @@ fun LearnedRulesSettingsPage(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Add Rule", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+
+        if (refundSuggestions.isNotEmpty()) {
+            item(key = "settings_learned_rules_refund_banner") {
+                RefundSuggestionHomeBanner(
+                    suggestions = refundSuggestions,
+                    currencySymbol = currencySymbol,
+                    onReviewAndLink = onReviewRefundSuggestion,
+                    onDismissSuggestion = onDismissRefundSuggestion,
+                    modifier = Modifier.padding(horizontal = dimens.horizontalPadding)
+                )
             }
         }
 
@@ -1118,7 +1134,7 @@ fun RefundSuggestionHomeBanner(
                         onDismissSuggestion(refundTx.id)
                     },
                     modifier = Modifier
-                        .size(36.dp)
+                        .minimumInteractiveComponentSize()
                         .testTag("dismiss_refund_banner_button")
                 ) {
                     Icon(

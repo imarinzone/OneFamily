@@ -16,14 +16,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -49,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.export.FullDataExportSummary
 import com.example.data.export.RulesImportMode
 import com.example.data.export.SettingsAndRulesBackupPayload
 import com.example.ui.components.CircularTonalIconButton
@@ -517,6 +522,239 @@ private fun BackupIncludedItemRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+fun FullDataExportDialog(
+    summary: FullDataExportSummary,
+    onDismiss: () -> Unit,
+    onSaveFullJsonToFile: () -> Unit,
+    onShareFullJson: () -> Unit,
+    onSaveAllRawSmsCsvToFile: () -> Unit,
+    onShareAllRawSmsCsv: () -> Unit
+) {
+    val dimens = LocalAppDimens.current
+    val performHaptic = rememberAppHapticPerformer()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        AnimatedModalSheetContainer(
+            modifier = Modifier.fillMaxWidth(0.94f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = dimens.itemSpacing)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("full_data_export_dialog"),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ReceiptTicketCard(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            ModalSheetDragHandle()
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                SquircleIconBadge(
+                                    icon = Icons.Default.Storage,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Export All Stored Data",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Every stored ledger record, raw SMS & setting",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            CircularTonalIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Close",
+                                onClick = onDismiss
+                            )
+                        }
+
+                        ReceiptDashedDividerLine()
+
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("full_data_export_summary_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Everything Stored on Device",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                BackupIncludedItemRow(
+                                    icon = Icons.Default.ReceiptLong,
+                                    label = "Transactions (with notes & links)",
+                                    value = "${summary.transactionsCount} records"
+                                )
+                                BackupIncludedItemRow(
+                                    icon = Icons.Default.Sms,
+                                    label = "Raw SMS Messages (tx, cache & balance)",
+                                    value = "${summary.rawSmsCount} messages"
+                                )
+                                BackupIncludedItemRow(
+                                    icon = Icons.Default.AccountBalance,
+                                    label = "Accounts & Balance SMS",
+                                    value = "${summary.accountsCount} accounts • ${summary.budgetsCount} budgets"
+                                )
+                                BackupIncludedItemRow(
+                                    icon = Icons.Default.Rule,
+                                    label = "Rules, Bills & Card Targets",
+                                    value = "${summary.learnedRulesCount} rules • ${summary.billRemindersCount} bills • ${summary.creditCardRulesCount} targets"
+                                )
+                                Text(
+                                    text = "Also includes household members, linked duplicate snapshots (${summary.linkedDuplicateSnapshotsCount}), custom categories, section order, notification schedules, and diagnostics (${summary.stabilityDiagnosticsCount}). Login passwords are excluded.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Complete Data Archive (.json)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    performHaptic()
+                                    onSaveFullJsonToFile()
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("save_full_data_json_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Save Complete Data (.json)", fontWeight = FontWeight.Bold)
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    performHaptic()
+                                    onShareFullJson()
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("share_full_data_json_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Share Complete Data (.json)", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        ReceiptDashedDividerLine()
+
+                        Text(
+                            text = "All Stored Raw SMS Spreadsheet (.csv)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    performHaptic()
+                                    onShareAllRawSmsCsv()
+                                },
+                                enabled = summary.rawSmsCount > 0,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("share_all_raw_sms_csv_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share Raw SMS CSV",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Share SMS", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    performHaptic()
+                                    onSaveAllRawSmsCsvToFile()
+                                },
+                                enabled = summary.rawSmsCount > 0,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_all_raw_sms_csv_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Save Raw SMS CSV",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Save SMS CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

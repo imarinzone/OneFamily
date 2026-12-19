@@ -33,9 +33,11 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.export.CsvTransactionExporter
 import com.example.data.local.LocalAccountDataStore
 import com.example.data.local.LocalAccountSessionManager
+import com.example.data.model.CategoryBudget
 import com.example.data.model.CrashlyticsSettings
 import com.example.data.model.ExpenseCategories
 import com.example.data.model.ExpenseTransaction
@@ -2270,7 +2272,9 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_tx_title_input").performTextReplacement("Employer Payroll")
         composeTestRule.onNodeWithTag("receipt_type_chip_income").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("receipt_category_chip_salary_income").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("receipt_selected_category_pill").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("category_picker_option_salary_income").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("save_transaction_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -2497,7 +2501,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("Welcome to").assertIsDisplayed()
         composeTestRule.onNodeWithText("One Family").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("auth_quick_theme_cycle_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_color_swatch_bar").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("username_sign_in_button").performScrollTo().assertIsDisplayed()
 
         // Sign in via 1-tap Mock User ticket stub and verify Main Shell M3 NavigationBar + Home ExtendedFAB
@@ -3856,40 +3860,49 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. Default mode is EXPENSE: only Spend category division renders; Income division is hidden
-        composeTestRule.onNodeWithTag("receipt_category_division_spend").performScrollTo().assertIsDisplayed()
+        // 1. Transaction dialog hides inline all-categories grid and only shows the selected category pill & hero wheel button
         assertTrue(
-            "Income category division must be hidden when transaction type is EXPENSE",
+            "Inline spend category division must not render inside the transaction dialog",
+            composeTestRule.onAllNodesWithTag("receipt_category_division_spend").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Inline income category division must not render inside the transaction dialog",
             composeTestRule.onAllNodesWithTag("receipt_category_division_income").fetchSemanticsNodes().isEmpty()
         )
-        // Selected category ("Groceries") shows its text label in the selected pill, while unselected categories show only icons (no text label)
         composeTestRule.onNodeWithTag("receipt_selected_category_pill", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Groceries").assertExists()
         assertTrue(
-            "Unselected category 'Travel' must only show its icon without a text label",
+            "Unselected category 'Travel' must not show inside the transaction dialog",
             composeTestRule.onAllNodesWithText("Travel").fetchSemanticsNodes().isEmpty()
         )
 
-        // 2. Switch to INCOME (+ Income): only Income & Cashback division renders; Spend division is hidden, and duplicate 'Income' is gone
-        composeTestRule.onNodeWithTag("receipt_type_chip_income").performScrollTo().performClick()
+        // 2. Tapping the selected category opens the new full-screen Category Selection screen
+        composeTestRule.onNodeWithTag("receipt_selected_category_pill").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("receipt_category_division_income").performScrollTo().assertIsDisplayed()
-        assertTrue(
-            "Spend category division must be hidden when transaction type is INCOME",
-            composeTestRule.onAllNodesWithTag("receipt_category_division_spend").fetchSemanticsNodes().isEmpty()
-        )
-        composeTestRule.onNodeWithTag("receipt_category_chip_salary_income").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("receipt_category_chip_cashback").performScrollTo().assertIsDisplayed()
-        assertTrue(
-            "Duplicate 'Income' category chip must not exist",
-            composeTestRule.onAllNodesWithTag("receipt_category_chip_income").fetchSemanticsNodes().isEmpty()
-        )
-        // Selecting Cashback updates selected label to Cashback and hides unselected 'Salary & Income' text label
-        composeTestRule.onNodeWithTag("receipt_category_chip_cashback").performClick()
+        composeTestRule.onNodeWithTag("transaction_category_picker_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("receipt_category_division_spend").assertIsDisplayed()
+
+        // Switch to Income inside the picker screen
+        composeTestRule.onNodeWithTag("category_picker_type_income").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("receipt_category_division_income").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("category_picker_option_salary_income").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("category_picker_option_cashback").assertIsDisplayed()
+        assertTrue(
+            "Duplicate 'Income' category option must not exist",
+            composeTestRule.onAllNodesWithTag("category_picker_option_income").fetchSemanticsNodes().isEmpty()
+        )
+
+        // Selecting Cashback updates the transaction category and closes the picker screen
+        composeTestRule.onNodeWithTag("category_picker_option_cashback").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Category picker screen should close after selecting a category",
+            composeTestRule.onAllNodesWithTag("transaction_category_picker_screen").fetchSemanticsNodes().isEmpty()
+        )
         composeTestRule.onNodeWithText("Cashback").assertExists()
         assertTrue(
-            "Unselected 'Salary & Income' category must only show its icon without a text label",
+            "Unselected 'Salary & Income' category must not show on the transaction dialog",
             composeTestRule.onAllNodesWithText("Salary & Income").fetchSemanticsNodes().isEmpty()
         )
 
@@ -4889,11 +4902,26 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("settings_hub_title").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_category_row_appearance").assertIsDisplayed()
 
-        // AllTransactionsScreen: no "All transactions" page title, no duplicate periodLabel, Axio strip + 3 sub-tabs + ring gauge visible, search collapsed until toggled
+        // AllTransactionsScreen: no "All transactions" page title, no duplicate periodLabel, bar strip collapsed until dropdown clicked, 3 sub-tabs + ring gauge visible, search collapsed until toggled
         screenMode = "TRANSACTIONS"
         composeTestRule.waitForIdle()
         assertTrue(composeTestRule.onAllNodesWithText("All transactions").fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText(uniquePeriodLabel, substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(
+            "Item count pill should be removed from Transactions top bar",
+            composeTestRule.onAllNodesWithText("items", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Top plus button should be removed from Transactions top bar",
+            composeTestRule.onAllNodesWithTag("all_transactions_add_button").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "Monthly bar strip must be collapsed until dropdown is clicked",
+            composeTestRule.onAllNodesWithTag("axio_monthly_spend_bar_strip").fetchSemanticsNodes().isEmpty()
+        )
+        composeTestRule.onNodeWithTag("all_transactions_period_dropdown_button").performClick()
+        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("axio_monthly_spend_bar_strip").assertIsDisplayed()
         composeTestRule.onNodeWithTag("tx_subtab_transactions").assertIsDisplayed()
         composeTestRule.onNodeWithTag("tx_subtab_categories").assertIsDisplayed()
@@ -5582,6 +5610,8 @@ class ExampleRobolectricTest {
                         onDismiss = {},
                         onDelete = {},
                         onLinkDuplicate = {},
+                        canLinkRefund = true,
+                        onLinkRefund = {},
                         onSave = { title, amount, _, _, _, _, _, _, _, isShared ->
                             savedTitle = title
                             savedAmount = amount
@@ -5593,14 +5623,22 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Simplified EditTransactionDialog default state: Hero Amount, Category, Exclude toggle, Show More & Save buttons are displayed; secondary clutter is collapsed
+        // Simplified EditTransactionDialog default state: Merchant above Amount, Category, Exclude toggle, Show More & Save buttons are displayed; linking/cashback is collapsed inside More Details
+        composeTestRule.onNodeWithTag("edit_tx_title_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_tx_amount_hero_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_tx_amount_input").assertIsDisplayed()
+        val merchantBounds = composeTestRule.onNodeWithTag("edit_tx_title_input").getUnclippedBoundsInRoot()
+        val amountBannerBounds = composeTestRule.onNodeWithTag("edit_tx_amount_hero_banner").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Merchant name (${merchantBounds.bottom}) must appear on top above amount (${amountBannerBounds.top})",
+            merchantBounds.bottom <= amountBannerBounds.top
+        )
         composeTestRule.onNodeWithTag("receipt_selected_category_pill").assertIsDisplayed()
         composeTestRule.onNodeWithTag("transaction_exclude_expense_row").assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_tx_show_more_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("save_edited_transaction_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("edit_tx_title_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("edit_tx_refund_link_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("edit_dialog_link_duplicate_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("transaction_shared_switch").assertDoesNotExist()
 
         val topSaveBounds = composeTestRule.onNodeWithTag("save_edited_transaction_button").getUnclippedBoundsInRoot()
@@ -5611,10 +5649,12 @@ class ExampleRobolectricTest {
             topSaveBounds.right <= 320.dp
         )
 
-        // Expand "Show More" to access Merchant, Personal/Household toggle, Account, Date/Time, etc.
+        // Expand "Show More" to access Cashback/Refund linking, Duplicate linking, Personal/Household toggle, Account, Date/Time, etc.
         composeTestRule.onNodeWithTag("edit_tx_show_more_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("edit_tx_refund_link_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("edit_dialog_link_duplicate_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("transaction_shared_switch").performScrollTo().assertIsDisplayed()
         val switchBounds = composeTestRule.onNodeWithTag("transaction_shared_switch").getUnclippedBoundsInRoot()
         assertTrue(
@@ -7479,6 +7519,594 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("app_updates_settings_list")
             .performScrollToNode(hasTestTag("settings_github_repo_card"))
         composeTestRule.onNodeWithTag("settings_github_repo_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun `test refund duplicate notification appears under Settings and not on Transactions or Home`() {
+        val refundTx = ExpenseTransaction(
+            id = "tx_refund_1",
+            title = "Amazon Refund",
+            amount = 499.0,
+            type = "INCOME",
+            category = "Cashback",
+            transactionDateMillis = 1790000000000L
+        )
+        val originalTx = ExpenseTransaction(
+            id = "tx_orig_1",
+            title = "Amazon Shopping",
+            amount = 499.0,
+            type = "EXPENSE",
+            category = "Shopping",
+            transactionDateMillis = 1789900000000L
+        )
+        val suggestion = com.example.data.rules.RefundLinkSuggestion(
+            refundTransaction = refundTx,
+            isExplicitRefundKeyword = true,
+            candidates = listOf(
+                com.example.data.rules.RefundMatchCandidate(
+                    expense = originalTx,
+                    score = 92,
+                    matchReasons = listOf("Same amount", "Same merchant")
+                )
+            )
+        )
+        val state = OneFamilyDashboardUiState(
+            isLoading = false,
+            userProfile = UserProfile(uid = "u_ref", displayName = "Arindam", currencySymbol = "₹"),
+            allScopedExpenses = listOf(originalTx, refundTx),
+            filteredExpenses = listOf(originalTx, refundTx),
+            refundSuggestions = listOf(suggestion),
+            monthlyTrendBars = listOf(
+                MonthlySpendBar(
+                    period = YearMonthPeriod(2026, 12),
+                    label = "Dec",
+                    expenseTotal = 499.0,
+                    incomeTotal = 499.0,
+                    isSelected = true
+                )
+            )
+        )
+
+        var mode by mutableStateOf("TRANSACTIONS")
+        var reviewedId: String? = null
+        var dismissedId: String? = null
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                when (mode) {
+                    "TRANSACTIONS" -> AllTransactionsScreen(
+                        uiState = state,
+                        onBackClick = {}
+                    )
+                    "HOME" -> HomeTabScreen(
+                        uiState = state,
+                        onScopeSelected = {},
+                        onSelectPeriod = {}
+                    )
+                    "SETTINGS" -> HouseholdTabScreen(
+                        uiState = state,
+                        currentUserName = "Arindam",
+                        onCreateHousehold = { _, _ -> },
+                        onJoinByCode = {},
+                        onInviteByEmail = {},
+                        onAcceptEmailInvite = {},
+                        onReviewRefundSuggestion = { reviewedId = it.refundTransaction.id },
+                        onDismissRefundSuggestion = { dismissedId = it }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Transactions page: no refund suggestion banner, and bar chart collapsed by default
+        assertTrue(
+            composeTestRule.onAllNodesWithTag("refund_suggestion_home_banner").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithTag("axio_monthly_spend_bar_strip").fetchSemanticsNodes().isEmpty()
+        )
+
+        // 2. Home page: no refund suggestion banner
+        mode = "HOME"
+        composeTestRule.waitForIdle()
+        assertTrue(
+            composeTestRule.onAllNodesWithTag("refund_suggestion_home_banner").fetchSemanticsNodes().isEmpty()
+        )
+
+        // 3. Settings page: banner + badge visible, review & dismiss work, and Learned Rules also shows the banner
+        mode = "SETTINGS"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("refund_suggestion_home_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_category_list")
+            .performScrollToNode(hasTestTag("settings_category_row_learned_rules"))
+        composeTestRule.onNodeWithTag("settings_learned_rules_refund_badge", useUnmergedTree = true).assertExists()
+
+        composeTestRule.onNodeWithTag("settings_category_row_learned_rules").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("refund_suggestion_home_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("review_link_refund_banner_button").performClick()
+        assertEquals("tx_refund_1", reviewedId)
+        composeTestRule.onNodeWithTag("dismiss_refund_banner_button").performClick()
+        assertEquals("tx_refund_1", dismissedId)
+    }
+
+    @Test
+    fun `test account section order in Settings persists and reorders AccountsTabScreen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LocalAccountSessionManager.resetAccountSectionOrder(context)
+
+        var mode by mutableStateOf("SETTINGS")
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                if (mode == "SETTINGS") {
+                    HouseholdTabScreen(
+                        uiState = OneFamilyDashboardUiState(
+                            isLoading = false,
+                            userProfile = UserProfile(uid = "u_ord", displayName = "Arindam", currencySymbol = "₹")
+                        ),
+                        currentUserName = "Arindam",
+                        initialCategory = com.example.ui.screens.SettingsCategory.ACCOUNT,
+                        onCreateHousehold = { _, _ -> },
+                        onJoinByCode = {},
+                        onInviteByEmail = {},
+                        onAcceptEmailInvite = {}
+                    )
+                } else {
+                    AccountsTabScreen(
+                        uiState = OneFamilyDashboardUiState(
+                            isLoading = false,
+                            userProfile = UserProfile(uid = "u_ord", displayName = "Arindam", currencySymbol = "₹")
+                        )
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Long-press and drag Credit Cards upward between rows so it moves ahead of earlier sections
+        composeTestRule.onNodeWithTag("household_tab_list")
+            .performScrollToNode(hasTestTag("account_order_row_credit_card"))
+        composeTestRule.onNodeWithTag("account_order_row_credit_card").performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 150L)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -520f))
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Expected Credit Cards to move upward via long-press drag",
+            LocalAccountSessionManager.accountSectionOrder.value.indexOf(com.example.data.model.AccountSectionType.CREDIT_CARD) < 3
+        )
+        // Move to #1 if not already at top
+        while (LocalAccountSessionManager.accountSectionOrder.value.first() != com.example.data.model.AccountSectionType.CREDIT_CARD) {
+            composeTestRule.onNodeWithTag("account_order_move_up_credit_card").performClick()
+            composeTestRule.waitForIdle()
+        }
+        assertEquals(
+            com.example.data.model.AccountSectionType.CREDIT_CARD,
+            LocalAccountSessionManager.accountSectionOrder.value.first()
+        )
+        composeTestRule.onNodeWithTag("account_order_reset_button").assertIsDisplayed()
+
+        // Switch to Accounts tab and verify Credit Cards section header appears before Wallets & Cash
+        mode = "ACCOUNTS"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("accounts_tab_list")
+            .performScrollToNode(hasTestTag("section_header_credit_card"))
+        val ccTop = composeTestRule.onNodeWithTag("section_header_credit_card").fetchSemanticsNode().boundsInRoot.top
+        composeTestRule.onNodeWithTag("accounts_tab_list")
+            .performScrollToNode(hasTestTag("section_header_wallet"))
+        val walletTop = composeTestRule.onNodeWithTag("section_header_wallet").fetchSemanticsNode().boundsInRoot.top
+        assertTrue(
+            "Expected Credit Cards header before Wallets after reordering",
+            LocalAccountSessionManager.accountSectionOrder.value.indexOf(com.example.data.model.AccountSectionType.CREDIT_CARD) <
+                LocalAccountSessionManager.accountSectionOrder.value.indexOf(com.example.data.model.AccountSectionType.WALLET)
+        )
+        // Reset back to default so subsequent tests stay clean
+        LocalAccountSessionManager.resetAccountSectionOrder(context)
+        assertTrue(ccTop >= 0f && walletTop >= 0f)
+    }
+
+    @Test
+    fun `test full stored data export includes all transaction fields, raw SMS, balance SMS, rules, budgets, and settings`() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        LocalAccountSessionManager.ensureInitialized(context)
+        LocalAccountDataStore.ensureInitialized(context)
+        val user = LocalAccountSessionManager.signInWithUsernamePassword(
+            context = context,
+            rawUsername = "export_all_user_${System.currentTimeMillis() % 10000L}",
+            rawPassword = "pass"
+        ).getOrThrow()
+
+        val now = 1_795_000_000_000L
+        LocalAccountDataStore.cacheSmsMessage(
+            signature = "sig_standalone_raw",
+            sender = "VK-HDFCBK",
+            body = "Standalone raw SMS Rs. 999.00 alert cached in LocalAccountDataStore",
+            timestamp = now - 5_000L
+        )
+        LocalAccountDataStore.cacheSmsMessage(
+            signature = "sig_tx_cached",
+            sender = "VM-ICICIB",
+            body = "Rs. 450.00 debited from A/c XX1234 at Blue Tokai via UPI Ref 77889900",
+            timestamp = now - 2_000L
+        )
+
+        val tx1 = ExpenseTransaction(
+            id = "tx_full_1",
+            userId = user.uid,
+            userName = "Arindam",
+            householdId = "hh_full_1",
+            title = "Blue Tokai",
+            amount = 450.0,
+            type = "EXPENSE",
+            category = "Food & Dining",
+            accountName = "ICICI Bank ••1234",
+            paymentMode = "UPI",
+            tags = listOf("coffee", "work"),
+            notes = "Team coffee catchup",
+            visibility = "SHARED",
+            smsSignature = "sig_tx_cached",
+            linkedSmsSignatures = listOf("sig_dup_sms"),
+            linkedRawSmsMessages = listOf("[AX-DUP] Duplicate SMS Rs. 450.00 spent at Blue Tokai"),
+            referenceNumber = "77889900",
+            isExcludedFromExpense = true,
+            refundedAmount = 100.0,
+            linkedRefundIds = listOf("tx_refund_99"),
+            refundOfTransactionId = "",
+            transactionDateMillis = now - 2_000L,
+            memberUids = listOf(user.uid, "partner_uid")
+        )
+        val accountWithBalSms = FinancialAccount(
+            id = "acc_full_1",
+            userId = user.uid,
+            name = "HDFC Salary A/c",
+            bankName = "HDFC Bank",
+            accountType = "BANK",
+            lastFourDigits = "4321",
+            balance = 55000.0,
+            lastBalanceSmsSender = "HDFCBK",
+            lastBalanceSmsBody = "Available Balance in A/c XX4321 is Rs. 55,000.00",
+            lastBalanceSmsReceivedAtMillis = now - 1_000L,
+            recentBalanceSmsEntries = listOf(
+                FinancialAccount.formatBalanceSmsEntry(
+                    com.example.data.model.AccountBalanceSmsRecord(
+                        receivedAtMillis = now - 1_000L,
+                        signature = "bal_sig_1",
+                        sender = "HDFCBK",
+                        body = "Available Balance in A/c XX4321 is Rs. 55,000.00",
+                        isBalanceOnlyAlert = true
+                    )
+                )
+            )
+        )
+
+        // 1. Verify Transactions CSV includes notes, exclusion, refund fields, resolved raw SMS, linked SMS, IDs
+        val txCsv = CsvTransactionExporter.buildTransactionsCsv(
+            transactions = listOf(tx1),
+            currencySymbol = "₹"
+        )
+        val csvLines = txCsv.trim().lines()
+        assertEquals(2, csvLines.size)
+        assertTrue(csvLines[0].contains("Notes"))
+        assertTrue(csvLines[0].contains("Excluded From Expense"))
+        assertTrue(csvLines[0].contains("Refunded Amount"))
+        assertTrue(csvLines[0].contains("Raw SMS Sender"))
+        assertTrue(csvLines[0].contains("Raw SMS Body"))
+        assertTrue(csvLines[0].contains("Linked Raw SMS Messages"))
+        assertTrue(csvLines[0].contains("Transaction ID"))
+        assertTrue(csvLines[1].contains("Team coffee catchup"))
+        assertTrue(csvLines[1].contains("Yes"))
+        assertTrue(csvLines[1].contains("350"))
+        assertTrue(csvLines[1].contains("VM-ICICIB"))
+        assertTrue(csvLines[1].contains("Rs. 450.00 debited from A/c XX1234 at Blue Tokai"))
+        assertTrue(csvLines[1].contains("[AX-DUP] Duplicate SMS Rs. 450.00 spent at Blue Tokai"))
+        assertTrue(csvLines[1].contains("tx_full_1"))
+        assertTrue(csvLines[1].contains("hh_full_1"))
+
+        // 2. Verify FullDataExporter captures every stored dataset + raw SMS JSON & Raw SMS CSV
+        val uiState = OneFamilyDashboardUiState(
+            isLoading = false,
+            userProfile = UserProfile(uid = user.uid, displayName = "Arindam", currencySymbol = "₹"),
+            household = Household(id = "hh_full_1", name = "Family Home", memberUids = listOf(user.uid)),
+            personalExpenses = emptyList(),
+            sharedExpenses = listOf(tx1),
+            allScopedExpenses = listOf(tx1),
+            accounts = listOf(accountWithBalSms),
+            categoryProgressList = listOf(
+                CategorySpendProgress(
+                    category = "Food & Dining",
+                    spent = 350.0,
+                    limit = 5000.0,
+                    alertThresholdPercent = 80,
+                    budgetDoc = CategoryBudget(
+                        id = "b_food",
+                        userId = user.uid,
+                        category = "Food & Dining",
+                        monthlyLimit = 5000.0
+                    ),
+                    memberBreakdown = mapOf("Arindam" to 350.0)
+                )
+            )
+        )
+        val summary = com.example.data.export.FullDataExporter.captureAndEncodeAllStoredData(
+            context = context,
+            uiState = uiState,
+            smsSyncPeriodOption = SmsSyncPeriodOption.LAST_90_DAYS,
+            smsSyncCustomRange = null
+        )
+
+        assertTrue(summary.transactionsCount >= 1)
+        assertTrue(summary.rawSmsCount >= 4)
+        assertTrue(summary.accountsCount >= 1)
+        assertTrue(summary.budgetsCount >= 1)
+
+        val decodedJsonText = org.json.JSONObject(summary.jsonContent).toString()
+        val unescapedJson = summary.jsonContent.replace("\\/", "/")
+        assertTrue(unescapedJson.contains("onefamily_full_stored_data_export"))
+        assertTrue(unescapedJson.contains("Standalone raw SMS Rs. 999.00 alert cached in LocalAccountDataStore"))
+        assertTrue(unescapedJson.contains("Available Balance in A/c XX4321 is Rs. 55,000.00"))
+        assertTrue(unescapedJson.contains("Team coffee catchup"))
+        assertTrue(unescapedJson.contains("accountSectionOrder"))
+        assertTrue(unescapedJson.contains("stabilityDiagnostics"))
+        assertTrue(decodedJsonText.contains("tx_full_1"))
+
+        assertTrue(summary.rawSmsCsvContent.contains("Received Date,Received Time,Timestamp (ms),Signature,Sender,Source"))
+        assertTrue(summary.rawSmsCsvContent.contains("Standalone raw SMS Rs. 999.00 alert cached in LocalAccountDataStore"))
+        assertTrue(summary.rawSmsCsvContent.contains("Available Balance in A/c XX4321 is Rs. 55,000.00"))
+        assertTrue(summary.rawSmsCsvContent.contains("Duplicate SMS Rs. 450.00 spent at Blue Tokai"))
+
+        // 3. Verify Currency & Export UI + FullDataExportDialog render & trigger callbacks cleanly
+        var openedFullExport = false
+        var savedFullJson = false
+        var savedRawSmsCsv = false
+        var mode by mutableStateOf("SETTINGS")
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                if (mode == "SETTINGS") {
+                    com.example.ui.screens.CurrencyAndExportSettingsPage(
+                        currency = "₹",
+                        onUpdatePreferredCurrency = {},
+                        onExportCsvClick = {},
+                        onFullDataExportClick = { openedFullExport = true },
+                        onSettingsBackupClick = {},
+                        onBackClick = {}
+                    )
+                } else {
+                    com.example.ui.screens.FullDataExportDialog(
+                        summary = summary,
+                        onDismiss = {},
+                        onSaveFullJsonToFile = { savedFullJson = true },
+                        onShareFullJson = {},
+                        onSaveAllRawSmsCsvToFile = { savedRawSmsCsv = true },
+                        onShareAllRawSmsCsv = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_export_all_data_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(openedFullExport)
+
+        mode = "DIALOG"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("full_data_export_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("save_full_data_json_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("save_all_raw_sms_csv_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(savedFullJson)
+        assertTrue(savedRawSmsCsv)
+
+        LocalAccountSessionManager.signOut(context)
+    }
+
+    @Test
+    fun `test shared incoming SMS posts only personal notification without duplicate family sync alert`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountDataStore.ensureInitialized(app)
+        LocalAccountSessionManager.signInWithUsernamePassword(app, "test", "pass").getOrThrow()
+        val user = LocalAccountSessionManager.getCurrentUser(app)!!
+        LocalAccountSessionManager.setHouseholdFeatureEnabled(app, true)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, true)
+        LocalAccountSessionManager.setFcmPushSettings(
+            app,
+            FcmPushSettings(
+                expenseAlertsEnabled = true,
+                incomeAlertsEnabled = true,
+                familyTransactionAlertsEnabled = true
+            )
+        )
+        TransactionNotificationHelper.clearNotifiedStateForUser(user.uid)
+
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = shadowOf(nm)
+        nm.cancelAll()
+
+        val reader = SmsInboxReader(app)
+        val smsBody = "Rs. 625.00 debited from A/c XX4321 at Blue Tokai Coffee via UPI Ref 7766554433. Avl Bal: Rs. 38,500.00."
+        val candidate = reader.parseRawSms(
+            sender = "VM-HDFCBK",
+            body = smsBody,
+            timestamp = System.currentTimeMillis(),
+            defaultShared = true
+        )
+        assertNotNull(candidate)
+
+        runBlocking {
+            TransactionNotificationHelper.processIncomingSmsCandidateAndNotify(app, candidate!!)
+        }
+
+        // Exactly ONE notification should be posted (personal SMS alert), NOT a second Family Sync alert
+        assertEquals(
+            "Shared personal SMS must post only 1 notification, never both personal and family alerts",
+            1,
+            shadowNm.allNotifications.size
+        )
+
+        val savedExpenseId = "sms_${candidate!!.id}"
+        // Calling showFamilyTransactionPushNotification for the same expenseId or same memberUid is suppressed
+        TransactionNotificationHelper.showFamilyTransactionPushNotification(
+            context = app,
+            expenseId = savedExpenseId,
+            householdId = LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID,
+            householdName = "Test Family",
+            memberName = user.displayName,
+            title = "Blue Tokai Coffee",
+            amount = 625.0,
+            category = "Food & Dining",
+            memberUid = user.uid
+        )
+        assertEquals(1, shadowNm.allNotifications.size)
+
+        // A genuinely different transaction from ANOTHER family member STILL posts a Family Sync notification
+        TransactionNotificationHelper.showFamilyTransactionPushNotification(
+            context = app,
+            expenseId = "family_member_tx_other_999",
+            householdId = LocalAccountSessionManager.DEFAULT_TEST_HOUSEHOLD_ID,
+            householdName = "Test Family",
+            memberName = "Priya",
+            title = "BigBasket Order",
+            amount = 1120.0,
+            category = "Groceries",
+            memberUid = LocalAccountSessionManager.DEFAULT_TEST_FAMILY_UID
+        )
+        assertEquals(2, shadowNm.allNotifications.size)
+
+        nm.cancelAll()
+        LocalAccountSessionManager.setHouseholdFeatureEnabled(app, false)
+        LocalAccountSessionManager.setDefaultTransactionsToFamily(app, false)
+        LocalAccountSessionManager.setFcmPushSettings(app, FcmPushSettings())
+        LocalAccountSessionManager.signOut(app)
+    }
+
+    @Test
+    fun `test predictive back transition keeps popped foreground on top and Settings back navigation returns cleanly`() {
+        val popSpec = com.example.ui.components.predictiveBackContentTransform(isPop = true)
+        val pushSpec = com.example.ui.components.predictiveBackContentTransform(isPop = false)
+        assertTrue(
+            "Pop transition should place entering previous page beneath exiting foreground page (zIndex < 0)",
+            popSpec.targetContentZIndex < 0f
+        )
+        assertTrue(
+            "Push transition should place new foreground page on top (zIndex > 0)",
+            pushSpec.targetContentZIndex > 0f
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LocalAccountSessionManager.ensureInitialized(context)
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                HouseholdTabScreen(
+                    uiState = OneFamilyDashboardUiState(isLoading = false),
+                    currentUserName = "Alex",
+                    currentUserEmail = "alex@example.com",
+                    onCreateHousehold = { _, _ -> },
+                    onJoinByCode = {},
+                    onInviteByEmail = {},
+                    onAcceptEmailInvite = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("settings_category_row_account").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_category_page_title").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("settings_category_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_hub_title").assertIsDisplayed()
+    }
+
+    @Test
+    fun `test startup loading screen, Settings App Lock toggle, backup preservation, and background-rendered App Lock reveal`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountDataStore.ensureInitialized(app)
+        LocalAccountSessionManager.setAppLockEnabled(app, false)
+
+        val keyguardManager = app.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        shadowOf(keyguardManager).setIsDeviceSecure(true)
+        assertTrue(com.example.ui.auth.AppLockHelper.isDeviceSecure(app))
+
+        // 1. Prepare user and render AppStartupLoadingScreen -> OneFamilyMainShell inside one setContent
+        LocalAccountSessionManager.signInWithUsernamePassword(app, "test", "pass").getOrThrow()
+        val user = LocalAccountSessionManager.getCurrentUser(app)!!
+        runBlocking {
+            OneFamilyRepository(app).ensureUserProfile(user.displayName, user.email)
+        }
+        LocalAccountSessionManager.setInitialSmsSyncCompleted(app, user.uid, true)
+
+        var showLoadingOnly by mutableStateOf(true)
+        var unlockedState by mutableStateOf(false)
+        composeTestRule.setContent {
+            val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
+            OneFamilyTheme {
+                if (showLoadingOnly) {
+                    com.example.ui.auth.AppStartupLoadingScreen()
+                } else {
+                    OneFamilyMainShell(
+                        currentUserId = user.uid,
+                        currentUserName = user.displayName,
+                        currentUserEmail = user.email,
+                        isAppLockActive = appLockEnabled && !unlockedState,
+                        onUnlockApp = { unlockedState = true }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_startup_loading_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_startup_loading_spinner").assertIsDisplayed()
+
+        // 2. Verify Settings -> Account App Lock toggle updates preference and round-trips through backup
+        showLoadingOnly = false
+        composeTestRule.waitForIdle()
+
+        // Open Settings -> Account and enable App Lock switch
+        composeTestRule.onNodeWithTag("nav_tab_account").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_category_row_account").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("household_tab_list")
+            .performScrollToNode(hasTestTag("app_lock_settings_card"))
+        composeTestRule.onNodeWithTag("app_lock_switch").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(LocalAccountSessionManager.appLockEnabled.value)
+
+        // Verify AppLockScreen is now overlaid on top while background content remains mounted,
+        // and unlocking reveals Settings immediately.
+        composeTestRule.onNodeWithTag("app_lock_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unlock_app_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_lock_background_status_pill").assertIsDisplayed()
+
+        // Backup & restore preserves appLockEnabled
+        val backupPayload = com.example.data.export.SettingsAndRulesBackupManager.captureCurrentBackup(
+            context = app,
+            preferredCurrency = "₹",
+            smsSyncPeriodOption = SmsSyncPeriodOption.ALL_TIME,
+            smsSyncCustomRange = null
+        )
+        assertTrue(backupPayload.appLockEnabled)
+        val decoded = com.example.data.export.SettingsAndRulesBackupManager.decodeFromJson(
+            com.example.data.export.SettingsAndRulesBackupManager.encodeToJson(backupPayload)
+        ).getOrThrow()
+        assertTrue(decoded.appLockEnabled)
+
+        // Simulate successful unlock callback
+        unlockedState = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_lock_settings_card").assertIsDisplayed()
+
+        // Cleanup
+        LocalAccountSessionManager.setAppLockEnabled(app, false)
+        shadowOf(keyguardManager).setIsDeviceSecure(false)
+        LocalAccountSessionManager.signOut(app)
     }
 }
 

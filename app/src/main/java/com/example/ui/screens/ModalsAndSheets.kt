@@ -667,8 +667,7 @@ private fun InteractiveReceiptSheet(
     var amountText by remember { mutableStateOf(initialAmountText) }
     var type by remember { mutableStateOf(initialType) }
     var category by remember { mutableStateOf(ExpenseCategories.normalizeCategory(initialCategory)) }
-    var customCategoryInput by remember { mutableStateOf("") }
-    var showCustomCategoryField by remember { mutableStateOf(false) }
+    var showCategoryPickerScreen by remember { mutableStateOf(false) }
     var paymentMode by remember { mutableStateOf(initialPaymentMode) }
     var accountName by remember { mutableStateOf(initialAccountName) }
     var createdAccountsInSession by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
@@ -729,11 +728,10 @@ private fun InteractiveReceiptSheet(
     val catAccent = categoryAccentColor(category)
     val receiptContext = LocalContext.current
     val customEmojis = rememberCustomCategoryEmojis()
-    var customCategoryEmoji by remember { mutableStateOf("") }
     var attemptedSubmit by remember { mutableStateOf(false) }
 
-    val allCats = remember(availableCategories, category, customCategoryInput) {
-        (availableCategories + listOf(category) + listOfNotNull(customCategoryInput.trim().takeIf { it.isNotBlank() }))
+    val allCats = remember(availableCategories, category) {
+        (availableCategories + listOf(category))
             .map { ExpenseCategories.normalizeCategory(it) }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
@@ -752,29 +750,11 @@ private fun InteractiveReceiptSheet(
     val submitReceipt: () -> Unit = {
         attemptedSubmit = true
         val amtErr = validatePositiveAmount(amountText)
-        val catErr = if (showCustomCategoryField && customCategoryInput.isNotBlank()) {
-            validateCategoryName(customCategoryInput)
-        } else {
-            null
-        }
         val amt = amountText.toDoubleOrNull() ?: 0.0
         val hasValidAccount = selectableAccounts.isEmpty() || accountName.isNotBlank()
-        if (amtErr == null && catErr == null && amt > 0.0 && hasValidAccount) {
+        if (amtErr == null && amt > 0.0 && hasValidAccount) {
             performHaptic()
-            val finalCat = ExpenseCategories.normalizeCategory(
-                if (showCustomCategoryField && customCategoryInput.isNotBlank()) {
-                    customCategoryInput.trim()
-                } else {
-                    category
-                }
-            )
-            if (showCustomCategoryField && customCategoryInput.isNotBlank() && customCategoryEmoji.isNotBlank()) {
-                LocalAccountSessionManager.addCustomCategory(
-                    context = receiptContext,
-                    rawCategory = finalCat,
-                    emoji = customCategoryEmoji
-                )
-            }
+            val finalCat = ExpenseCategories.normalizeCategory(category)
             val effectiveExcluded = isExcludedFromExpense
             onSaveExcluded(effectiveExcluded)
             val resolvedAccount = accountName.trim().ifBlank {
@@ -813,6 +793,25 @@ private fun InteractiveReceiptSheet(
         } else {
             type = "EXPENSE"
         }
+    }
+
+    if (showCategoryPickerScreen) {
+        TransactionCategorySelectionScreen(
+            selectedCategory = category,
+            initialType = type,
+            spendCategories = spendCategories,
+            incomeCategories = incomeCategories,
+            onSelectCategory = { chosenCat, resolvedType ->
+                userEditedCategory = true
+                category = ExpenseCategories.normalizeCategory(chosenCat)
+                type = resolvedType
+                if (ExpenseCategories.isSelfTransferCategory(category) && !userEditedExcluded) {
+                    isExcludedFromExpense = true
+                }
+                showCategoryPickerScreen = false
+            },
+            onDismiss = { showCategoryPickerScreen = false }
+        )
     }
 
     Dialog(
@@ -938,11 +937,6 @@ private fun InteractiveReceiptSheet(
                         } else {
                             null
                         }
-                        val customCatError = if (showCustomCategoryField && (attemptedSubmit || customCategoryInput.isNotEmpty())) {
-                            validateCategoryName(customCategoryInput)
-                        } else {
-                            null
-                        }
                         val allSmsRecords = remember(rawSmsRecord, linkedSmsRecords) {
                             buildList {
                                 if (rawSmsRecord != null && rawSmsRecord.body.isNotBlank()) add(rawSmsRecord)
@@ -962,11 +956,6 @@ private fun InteractiveReceiptSheet(
 
                         val renderCategorySection: @Composable () -> Unit = {
                             val activeCategories = if (type == "INCOME") incomeCategories else spendCategories
-                            val divisionTag = if (type == "INCOME") {
-                                "receipt_category_division_income"
-                            } else {
-                                "receipt_category_division_spend"
-                            }
                             val wheelAnchorTx = remember(title, type, category) {
                                 ExpenseTransaction(
                                     id = "receipt_editor_wheel",
@@ -981,7 +970,7 @@ private fun InteractiveReceiptSheet(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // Big Centered Active Category Wheel Emblem (Hold & Slide to Spin Wheel)
+                                // Big Centered Active Category Wheel Emblem (Tap to open picker screen, Hold & Slide to spin wheel)
                                 Surface(
                                     shape = CircleShape,
                                     color = catAccent,
@@ -995,13 +984,7 @@ private fun InteractiveReceiptSheet(
                                             availableCategories = activeCategories,
                                             onTap = {
                                                 performHaptic()
-                                                if (activeCategories.size > 1) {
-                                                    val idx = activeCategories.indexOfFirst {
-                                                        it.equals(category, ignoreCase = true)
-                                                    }
-                                                    val next = activeCategories[(idx + 1) % activeCategories.size]
-                                                    applyCategorySelection(next)
-                                                }
+                                                showCategoryPickerScreen = true
                                             }
                                         )
                                         .testTag("receipt_category_wheel_hero_button")
@@ -1015,187 +998,64 @@ private fun InteractiveReceiptSheet(
                                             tint = Color.White,
                                             iconSize = 34.dp,
                                             customEmoji = customEmojis[category.trim().lowercase()],
-                                            contentDescription = "$category (Hold and slide to spin category wheel)"
+                                            contentDescription = "$category (Tap to select category, hold and slide to spin wheel)"
                                         )
                                     }
                                 }
 
-                                // Centered Active Category Pill + Custom Action
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically
+                                // Centered Active Category Selector Pill (Tap to open picker screen, Hold & Slide to spin wheel)
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = catAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, catAccent.copy(alpha = 0.34f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .categoryWheelLongPressGesture(
+                                            transaction = wheelAnchorTx,
+                                            availableCategories = activeCategories,
+                                            onTap = {
+                                                performHaptic()
+                                                showCategoryPickerScreen = true
+                                            }
+                                        )
+                                        .testTag("receipt_selected_category_pill")
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = catAccent.copy(alpha = 0.16f),
-                                        modifier = Modifier.testTag("receipt_selected_category_pill")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            CategoryBadgeGlyph(
-                                                category = category,
-                                                tint = catAccent,
-                                                iconSize = 15.dp,
-                                                customEmoji = customEmojis[category.trim().lowercase()],
-                                                contentDescription = null
-                                            )
-                                            Text(
-                                                text = category,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = catAccent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            performHaptic()
-                                            showCustomCategoryField = !showCustomCategoryField
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        modifier = Modifier.testTag("receipt_custom_category_toggle_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Add,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = "Custom",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                        CategoryBadgeGlyph(
+                                            category = category,
+                                            tint = catAccent,
+                                            iconSize = 18.dp,
+                                            customEmoji = customEmojis[category.trim().lowercase()],
+                                            contentDescription = null
+                                        )
+                                        Text(
+                                            text = category,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = catAccent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "Choose category",
+                                            tint = catAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
 
                                 Text(
-                                    text = "Hold & slide any icon to spin wheel",
+                                    text = "Tap to select category · Hold & slide to spin wheel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
-
-                                AnimatedVisibility(visible = showCustomCategoryField) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        OutlinedTextField(
-                                            value = customCategoryEmoji,
-                                            onValueChange = {
-                                                customCategoryEmoji = LocalAccountSessionManager.extractFirstEmojiCluster(it)
-                                            },
-                                            label = { Text("Emoji") },
-                                            placeholder = { Text("✨") },
-                                            singleLine = true,
-                                            textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier
-                                                .width(82.dp)
-                                                .testTag("receipt_custom_category_emoji_input")
-                                        )
-                                        OutlinedTextField(
-                                            value = customCategoryInput,
-                                            onValueChange = {
-                                                customCategoryInput = it.take(40)
-                                                if (it.isNotBlank()) {
-                                                    userEditedCategory = true
-                                                    val trimmed = ExpenseCategories.normalizeCategory(it.trim())
-                                                    category = trimmed
-                                                    if (ExpenseCategories.isIncomeCategory(trimmed)) {
-                                                        type = "INCOME"
-                                                    }
-                                                }
-                                            },
-                                            label = { Text("Custom Category") },
-                                            isError = customCatError != null,
-                                            supportingText = customCatError?.let { err -> { Text(err) } },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-
-                                val renderCategoryNode: @Composable (String) -> Unit = { cat ->
-                                    val isSelected = category.equals(cat, ignoreCase = true)
-                                    val chipAccent = categoryAccentColor(cat)
-                                    val neutralBg = MaterialTheme.colorScheme.surfaceContainerHighest
-                                    val chipEmoji = customEmojis[cat.trim().lowercase()]
-                                    val catChipTag = cat.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-                                    val nodeTx = remember(cat, type, title) {
-                                        ExpenseTransaction(
-                                            id = "receipt_node_$catChipTag",
-                                            title = title.ifBlank { cat },
-                                            type = type,
-                                            category = cat
-                                        )
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (isSelected) chipAccent else neutralBg,
-                                        shadowElevation = if (isSelected) 6.dp else 1.dp,
-                                        border = if (isSelected) {
-                                            BorderStroke(2.5.dp, Color.White.copy(alpha = 0.92f))
-                                        } else {
-                                            BorderStroke(1.2.dp, chipAccent.copy(alpha = 0.38f))
-                                        },
-                                        modifier = Modifier
-                                            .size(60.dp)
-                                            .clip(CircleShape)
-                                            .semantics { contentDescription = cat }
-                                            .categoryWheelLongPressGesture(
-                                                transaction = nodeTx,
-                                                availableCategories = activeCategories,
-                                                onTap = { applyCategorySelection(cat) }
-                                            )
-                                            .testTag("receipt_category_chip_$catChipTag")
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CategoryBadgeGlyph(
-                                                category = cat,
-                                                tint = if (isSelected) Color.White else chipAccent,
-                                                iconSize = if (isSelected) 28.dp else 25.dp,
-                                                customEmoji = chipEmoji,
-                                                contentDescription = null
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (activeCategories.isNotEmpty()) {
-                                    FlowRow(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag(divisionTag),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        activeCategories.forEach { cat ->
-                                            renderCategoryNode(cat)
-                                        }
-                                    }
-                                }
                             }
                         }
 
@@ -1699,8 +1559,28 @@ private fun InteractiveReceiptSheet(
 
                         if (isEditMode) {
                             // Simplified Edit Transaction View:
-                            // 1) Main Hero Banner showing ONLY the editable amount
+                            // 1) Merchant Name on top directly above the editable Amount
                             Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = title,
+                                onValueChange = { title = it.take(100) },
+                                label = { Text("Merchant") },
+                                supportingText = if (title.length >= 95) {
+                                    { Text("${title.length}/100") }
+                                } else {
+                                    null
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(titleTestTag)
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1786,222 +1666,7 @@ private fun InteractiveReceiptSheet(
                             Spacer(modifier = Modifier.height(14.dp))
                             renderExcludeToggleCard()
 
-                            // 3a) Duplicate Link Card in Edit Mode (Unlink Duplicate)
-                            if (duplicateSummaryLabel != null && onUnlinkDuplicate != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("edit_tx_duplicate_link_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Link,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Duplicate Linked",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                            Text(
-                                                text = duplicateSummaryLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                performHaptic()
-                                                onUnlinkDuplicate()
-                                            },
-                                            shape = CircleShape,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.testTag("edit_tx_unlink_duplicate_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.LinkOff,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Unlink")
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 3b) Cashback / Refund Link Card in Edit Mode
-                            if (refundSummaryLabel != null || (canLinkRefund && onLinkRefund != null)) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("edit_tx_refund_link_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Savings,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (refundSummaryLabel != null) "Refund Linked" else "Cashback / Refund?",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                                            )
-                                            Text(
-                                                text = refundSummaryLabel
-                                                    ?: "Link to an original spend to reduce its budget impact",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
-                                            )
-                                        }
-                                        if (refundSummaryLabel != null && onUnlinkRefund != null) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    performHaptic()
-                                                    onUnlinkRefund()
-                                                },
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier.testTag("edit_tx_unlink_refund_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.LinkOff,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Unlink")
-                                            }
-                                        } else if (canLinkRefund && onLinkRefund != null) {
-                                            Button(
-                                                onClick = {
-                                                    performHaptic()
-                                                    onLinkRefund()
-                                                },
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier.testTag("edit_tx_link_refund_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Link,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Link Spend")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 3c) Bill Reminder Match / Paid Link Card in Edit Mode
-                            if (linkedBillSummaryLabel != null || (matchingBillLabel != null && onLinkMatchingBill != null)) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("edit_tx_bill_link_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (linkedBillSummaryLabel != null) Icons.Default.Check else Icons.Default.CalendarMonth,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (linkedBillSummaryLabel != null) "Bill Marked Paid" else "Matches Bill Reminder",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                            Text(
-                                                text = linkedBillSummaryLabel ?: matchingBillLabel.orEmpty(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                            )
-                                        }
-                                        if (linkedBillSummaryLabel != null && onUnlinkBill != null) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    performHaptic()
-                                                    onUnlinkBill()
-                                                },
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier.testTag("edit_tx_unlink_bill_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.LinkOff,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Unlink")
-                                            }
-                                        } else if (onLinkMatchingBill != null) {
-                                            Button(
-                                                onClick = {
-                                                    performHaptic()
-                                                    onLinkMatchingBill()
-                                                },
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier.testTag("edit_tx_link_bill_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Link,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Link & Done")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 4) Collapsible "Show More" button housing all secondary edit fields
+                            // 4) Collapsible "Show More" button housing all secondary edit fields & linking/cashback actions
                             Spacer(modifier = Modifier.height(12.dp))
                             FilledTonalButton(
                                 onClick = {
@@ -2043,21 +1708,227 @@ private fun InteractiveReceiptSheet(
                                         .testTag("edit_tx_more_details_section"),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    OutlinedTextField(
-                                        value = title,
-                                        onValueChange = { title = it.take(100) },
-                                        label = { Text("Merchant") },
-                                        supportingText = if (title.length >= 95) {
-                                            { Text("${title.length}/100") }
-                                        } else {
-                                            null
-                                        },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag(titleTestTag)
-                                    )
+                                    // Duplicate Link Card (inside More Details only)
+                                    if (duplicateSummaryLabel != null && onUnlinkDuplicate != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_tx_duplicate_link_card")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Link,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Duplicate Linked",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                    Text(
+                                                        text = duplicateSummaryLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        performHaptic()
+                                                        onUnlinkDuplicate()
+                                                    },
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("edit_tx_unlink_duplicate_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.LinkOff,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Unlink")
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Cashback / Refund Link Card (inside More Details only)
+                                    if (refundSummaryLabel != null || (canLinkRefund && onLinkRefund != null)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_tx_refund_link_card")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Savings,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (refundSummaryLabel != null) "Refund Linked" else "Cashback / Refund?",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                                    )
+                                                    Text(
+                                                        text = refundSummaryLabel
+                                                            ?: "Link to an original spend to reduce its budget impact",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                                    )
+                                                }
+                                                if (refundSummaryLabel != null && onUnlinkRefund != null) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            performHaptic()
+                                                            onUnlinkRefund()
+                                                        },
+                                                        shape = CircleShape,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("edit_tx_unlink_refund_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.LinkOff,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Unlink")
+                                                    }
+                                                } else if (canLinkRefund && onLinkRefund != null) {
+                                                    Button(
+                                                        onClick = {
+                                                            performHaptic()
+                                                            onLinkRefund()
+                                                        },
+                                                        shape = CircleShape,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("edit_tx_link_refund_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Link,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Link Spend")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Bill Reminder Match / Paid Link Card (inside More Details only)
+                                    if (linkedBillSummaryLabel != null || (matchingBillLabel != null && onLinkMatchingBill != null)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("edit_tx_bill_link_card")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (linkedBillSummaryLabel != null) Icons.Default.Check else Icons.Default.CalendarMonth,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (linkedBillSummaryLabel != null) "Bill Marked Paid" else "Matches Bill Reminder",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                    Text(
+                                                        text = linkedBillSummaryLabel ?: matchingBillLabel.orEmpty(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                    )
+                                                }
+                                                if (linkedBillSummaryLabel != null && onUnlinkBill != null) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            performHaptic()
+                                                            onUnlinkBill()
+                                                        },
+                                                        shape = CircleShape,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("edit_tx_unlink_bill_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.LinkOff,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Unlink")
+                                                    }
+                                                } else if (onLinkMatchingBill != null) {
+                                                    Button(
+                                                        onClick = {
+                                                            performHaptic()
+                                                            onLinkMatchingBill()
+                                                        },
+                                                        shape = CircleShape,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("edit_tx_link_bill_button")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Link,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Link & Done")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     renderTypeSegmentedRow()
 
@@ -7246,7 +7117,7 @@ fun ExportTransactionsCsvDialog(
                         M3ModalHeroHeader(
                             icon = Icons.Default.Download,
                             title = "Export Transactions (CSV)",
-                            subtitle = "Select financial year, calendar year, or date range"
+                            subtitle = "All fields, notes, refund links & raw SMS by date range"
                         )
 
                         ReceiptDashedDividerLine()

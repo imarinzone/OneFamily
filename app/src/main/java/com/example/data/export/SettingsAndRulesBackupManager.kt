@@ -51,6 +51,8 @@ data class SettingsAndRulesBackupPayload(
     val preferredCurrency: String = "₹",
     val householdFeatureEnabled: Boolean = false,
     val defaultTransactionsToFamily: Boolean = true,
+    val appLockEnabled: Boolean = false,
+    val accountSectionOrder: List<com.example.data.model.AccountSectionType> = com.example.data.local.LocalAccountSessionManager.DEFAULT_ACCOUNT_SECTION_ORDER,
     val smsSyncPeriodOption: SmsSyncPeriodOption = SmsSyncPeriodOption.ALL_TIME,
     val smsSyncCustomStartMillis: Long? = null,
     val smsSyncCustomEndMillis: Long? = null,
@@ -117,6 +119,8 @@ object SettingsAndRulesBackupManager {
             preferredCurrency = preferredCurrency.trim().ifBlank { "₹" },
             householdFeatureEnabled = LocalAccountSessionManager.householdFeatureEnabled.value,
             defaultTransactionsToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value,
+            appLockEnabled = LocalAccountSessionManager.appLockEnabled.value,
+            accountSectionOrder = LocalAccountSessionManager.accountSectionOrder.value,
             smsSyncPeriodOption = smsSyncPeriodOption,
             smsSyncCustomStartMillis = smsSyncCustomRange?.first,
             smsSyncCustomEndMillis = smsSyncCustomRange?.second,
@@ -167,6 +171,11 @@ object SettingsAndRulesBackupManager {
                 put("preferredCurrency", payload.preferredCurrency)
                 put("householdFeatureEnabled", payload.householdFeatureEnabled)
                 put("defaultTransactionsToFamily", payload.defaultTransactionsToFamily)
+                put("appLockEnabled", payload.appLockEnabled)
+                put(
+                    "accountSectionOrder",
+                    JSONArray(payload.accountSectionOrder.map { it.name })
+                )
                 put("smsSyncPeriodOption", payload.smsSyncPeriodOption.name)
                 if (payload.smsSyncCustomStartMillis != null && payload.smsSyncCustomEndMillis != null) {
                     put("smsSyncCustomStartMillis", payload.smsSyncCustomStartMillis)
@@ -475,6 +484,20 @@ object SettingsAndRulesBackupManager {
             preferredCurrency = genObj.optString("preferredCurrency", "₹").trim().take(6).ifBlank { "₹" },
             householdFeatureEnabled = genObj.optBoolean("householdFeatureEnabled", false),
             defaultTransactionsToFamily = genObj.optBoolean("defaultTransactionsToFamily", true),
+            appLockEnabled = genObj.optBoolean("appLockEnabled", false),
+            accountSectionOrder = buildList<com.example.data.model.AccountSectionType> {
+                genObj.optJSONArray("accountSectionOrder")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val rawType = arr.optString(i, "").trim()
+                        com.example.data.model.AccountSectionType.entries
+                            .firstOrNull { it.name.equals(rawType, ignoreCase = true) }
+                            ?.let { add(it) }
+                    }
+                }
+            }.let { parsed ->
+                val defaults = LocalAccountSessionManager.DEFAULT_ACCOUNT_SECTION_ORDER
+                (parsed + defaults).distinct()
+            },
             smsSyncPeriodOption = runCatching {
                 SmsSyncPeriodOption.valueOf(
                     genObj.optString("smsSyncPeriodOption", SmsSyncPeriodOption.ALL_TIME.name)
@@ -518,9 +541,11 @@ object SettingsAndRulesBackupManager {
         LocalAccountSessionManager.setHapticFeedbackEnabled(context, payload.hapticFeedbackEnabled)
         LocalAccountSessionManager.setWallpaperSettings(context, payload.wallpaperSettings)
 
-        // 2. Household toggle & Notifications & Advanced
+        // 2. Household toggle, section order, Notifications & Advanced
         LocalAccountSessionManager.setHouseholdFeatureEnabled(context, payload.householdFeatureEnabled)
         LocalAccountSessionManager.setDefaultTransactionsToFamily(context, payload.defaultTransactionsToFamily)
+        LocalAccountSessionManager.setAppLockEnabled(context, payload.appLockEnabled)
+        LocalAccountSessionManager.setAccountSectionOrder(context, payload.accountSectionOrder)
         LocalAccountSessionManager.setFcmPushSettings(context, payload.fcmPushSettings)
         LocalAccountSessionManager.setCrashlyticsSettings(context, payload.crashlyticsSettings)
         LocalAccountSessionManager.setExpertFeatureFlags(context, payload.expertFeatureFlags)

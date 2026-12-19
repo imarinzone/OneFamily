@@ -17,6 +17,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -107,6 +108,8 @@ import com.example.data.repository.OneFamilyRepository
 import com.example.data.sms.SmsInboxContentObserver
 import com.example.data.sms.SmsInboxReader
 import com.example.data.sms.TransactionNotificationHelper
+import com.example.ui.auth.AppLockScreen
+import com.example.ui.auth.AppStartupLoadingScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOut
 import com.example.ui.components.AppDecoratedBackground
@@ -143,11 +146,13 @@ import com.example.ui.viewmodel.OneFamilyViewModel
 import com.example.ui.viewmodel.YearMonthPeriod
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PendingEditTransactionDeepLink(
     val expenseId: String,
@@ -169,11 +174,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SelfHostFirebaseProvider.ensureInitialized(this)
-        LocalAccountSessionManager.ensureInitialized(this)
-        com.example.data.local.LocalAccountDataStore.ensureInitialized(this)
-        TransactionNotificationHelper.ensureChannel(this)
-        com.example.data.sms.SpendSummaryAlarmScheduler.scheduleNextSummaryAlarms(this)
         extractNotificationDeepLink(intent)
         enableEdgeToEdge()
         setContent {
@@ -262,11 +262,36 @@ fun AppNavigation(
     onConsumeSpendReportDeepLink: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        SelfHostFirebaseProvider.ensureInitialized(context)
-        LocalAccountSessionManager.ensureInitialized(context)
-        com.example.data.local.LocalAccountDataStore.ensureInitialized(context)
+    var isAppBootstrapped by remember {
+        mutableStateOf(
+            LocalAccountSessionManager.isInitialized() &&
+                com.example.data.local.LocalAccountDataStore.isInitialized()
+        )
     }
+    LaunchedEffect(Unit) {
+        val appCtx = context.applicationContext
+        if (!isAppBootstrapped) {
+            withContext(Dispatchers.IO) {
+                SelfHostFirebaseProvider.ensureInitialized(appCtx)
+                LocalAccountSessionManager.ensureInitialized(appCtx)
+                com.example.data.local.LocalAccountDataStore.ensureInitialized(appCtx)
+                TransactionNotificationHelper.ensureChannel(appCtx)
+                com.example.data.sms.SpendSummaryAlarmScheduler.scheduleNextSummaryAlarms(appCtx)
+            }
+            isAppBootstrapped = true
+        } else {
+            withContext(Dispatchers.IO) {
+                TransactionNotificationHelper.ensureChannel(appCtx)
+                com.example.data.sms.SpendSummaryAlarmScheduler.scheduleNextSummaryAlarms(appCtx)
+            }
+        }
+    }
+
+    if (!isAppBootstrapped) {
+        AppStartupLoadingScreen()
+        return
+    }
+
     val backendState by SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
     val activeAuth = remember(auth, backendState.generation) {
         auth ?: SelfHostFirebaseProvider.getAuth(context)
@@ -274,6 +299,7 @@ fun AppNavigation(
     val authStateStream = remember(activeAuth) { activeAuth.authStateFlow() }
     val flowUser by authStateStream.collectAsStateWithLifecycle(initialValue = activeAuth.currentUser)
     val localUser by LocalAccountSessionManager.activeUser.collectAsStateWithLifecycle()
+    val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
     var directUser by remember(activeAuth) { mutableStateOf(activeAuth.currentUser) }
     var showSelfHostSetup by rememberSaveable { mutableStateOf(false) }
     var authStatusBanner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -289,11 +315,13 @@ fun AppNavigation(
         ?: firebaseUser?.email?.substringBefore("@")
         ?: "Member"
     val activeEmail = localUser?.email ?: firebaseUser?.email.orEmpty()
+    var isAppUnlocked by rememberSaveable(activeUid) { mutableStateOf(false) }
 
     if (showSelfHostSetup) {
         SelfHostSetupScreen(
             onBack = { showSelfHostSetup = false },
             onBackendSwitched = { statusMsg ->
+                isAppUnlocked = false
                 LocalAccountSessionManager.signOut(context)
                 runCatching { SelfHostFirebaseProvider.getAuth(context).signOut() }
                 directUser = null
@@ -330,8 +358,11 @@ fun AppNavigation(
                 onConsumeDeepLink = onConsumeDeepLink,
                 spendReportDeepLink = spendReportDeepLink,
                 onConsumeSpendReportDeepLink = onConsumeSpendReportDeepLink,
+                isAppLockActive = appLockEnabled && !isAppUnlocked,
+                onUnlockApp = { isAppUnlocked = true },
                 onOpenSelfHostSetup = { showSelfHostSetup = true },
                 onSignOut = {
+                    isAppUnlocked = false
                     LocalAccountSessionManager.signOut(context)
                     runCatching { activeAuth.signOut() }
                     directUser = null
@@ -371,6 +402,8 @@ fun OneFamilyMainShell(
     onConsumeDeepLink: () -> Unit = {},
     spendReportDeepLink: PendingSpendReportDeepLink? = null,
     onConsumeSpendReportDeepLink: () -> Unit = {},
+    isAppLockActive: Boolean = false,
+    onUnlockApp: () -> Unit = {},
     onOpenSelfHostSetup: () -> Unit = {},
     onSignOut: () -> Unit = {}
 ) {
@@ -465,9 +498,11 @@ fun OneFamilyMainShell(
     var showAddCustomCategoryDialog by rememberSaveable { mutableStateOf(false) }
     var showExportCsvDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCsvExport by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
+    var showFullDataExportDialog by rememberSaveable { mutableStateOf(false) }
     var showSettingsBackupDialog by rememberSaveable { mutableStateOf(false) }
     var showTestSmsParserDialog by rememberSaveable { mutableStateOf(false) }
     var pendingForceFullSmsResync by rememberSaveable { mutableStateOf(false) }
+    var pendingFullDataJsonExport by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingSettingsBackupExport by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var pendingImportedSettingsBackup by remember {
         mutableStateOf<com.example.data.export.SettingsAndRulesBackupPayload?>(null)
@@ -496,6 +531,27 @@ fun OneFamilyMainShell(
                 )
             }.onFailure { err ->
                 viewModel.notifyCsvExportError(err.localizedMessage ?: "Failed to save CSV file.")
+            }
+        }
+    }
+
+    val createFullDataJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val payload = pendingFullDataJsonExport
+        pendingFullDataJsonExport = null
+        if (uri != null && payload != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload.first.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                } ?: error("Unable to open destination file stream.")
+            }.onSuccess {
+                viewModel.notifySettingsBackupResult(payload.second)
+            }.onFailure { err ->
+                viewModel.notifySettingsBackupError(
+                    err.localizedMessage ?: "Failed to save full data export."
+                )
             }
         }
     }
@@ -771,13 +827,14 @@ fun OneFamilyMainShell(
 
     val currency = uiState.activeCurrencySymbol
 
-    AnimatedContent(
-        targetState = showSmsSyncScreen,
-        transitionSpec = {
-            predictiveBackContentTransform(isPop = !targetState)
-        },
-        label = "sms_sync_dashboard_transition"
-    ) { isSyncScreenVisible ->
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = showSmsSyncScreen,
+            transitionSpec = {
+                predictiveBackContentTransform(isPop = !targetState)
+            },
+            label = "sms_sync_dashboard_transition"
+        ) { isSyncScreenVisible ->
         if (isSyncScreenVisible) {
             FirstTimeSmsSyncScreen(
                 syncState = smsSyncProgress,
@@ -924,7 +981,8 @@ fun OneFamilyMainShell(
                                     PredictiveBackSurface(
                                         enabled = true,
                                         onBack = { selectedAccountDetailId = null },
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize(),
+                                        opaqueBackdrop = true
                                     ) {
                                         AccountDetailScreen(
                                             summary = detailSummary,
@@ -962,7 +1020,8 @@ fun OneFamilyMainShell(
                                 PredictiveBackSurface(
                                     enabled = true,
                                     onBack = { showAllTransactionsPage = false },
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.fillMaxSize(),
+                                    opaqueBackdrop = true
                                 ) {
                                     AllTransactionsScreen(
                                         uiState = uiState,
@@ -1218,6 +1277,7 @@ fun OneFamilyMainShell(
                                             viewModel.selectSmsSyncCustomRange(startMs, endMs)
                                         },
                                         onExportCsvClick = { showExportCsvDialog = true },
+                                        onFullDataExportClick = { showFullDataExportDialog = true },
                                         onSettingsBackupClick = { showSettingsBackupDialog = true },
                                         onSendTestFcmAlertClick = {
                                             viewModel.sendTestFcmPushAlert(context)
@@ -1285,6 +1345,12 @@ fun OneFamilyMainShell(
                                         },
                                         onClearDismissedRefunds = {
                                             viewModel.clearDismissedRefundSuggestions()
+                                        },
+                                        onReviewRefundSuggestion = { suggestion ->
+                                            linkingRefundTransaction = suggestion.refundTransaction
+                                        },
+                                        onDismissRefundSuggestion = { txId ->
+                                            viewModel.dismissRefundSuggestion(txId)
                                         },
                                         appUpdateState = appUpdateState,
                                         onCheckForUpdatesClick = {
@@ -1415,6 +1481,31 @@ fun OneFamilyMainShell(
                     }
                 }
             }
+            }
+        }
+    }
+
+        AnimatedVisibility(
+            visible = isAppLockActive,
+            enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 220))
+        ) {
+            AppDecoratedBackground(modifier = Modifier.fillMaxSize()) {
+                AppLockScreen(
+                    userDisplayName = uiState.userProfile?.displayName?.takeIf { it.isNotBlank() }
+                        ?: currentUserName,
+                    isBackgroundDataReady = !uiState.isLoading,
+                    onUnlocked = onUnlockApp,
+                    onSignOutClick = {
+                        viewModel.prepareForSignOut()
+                        signOut(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onSignOutComplete = onSignOut,
+                            scope = coroutineScope
+                        )
+                    }
+                )
             }
         }
     }
@@ -1752,6 +1843,87 @@ fun OneFamilyMainShell(
                     viewModel.notifyCsvExportResult(count, periodLabel)
                 }.onFailure { err ->
                     viewModel.notifyCsvExportError(err.localizedMessage ?: "Unable to share CSV.")
+                }
+            }
+        )
+    }
+
+    if (showFullDataExportDialog) {
+        val fullExportSummary = remember(
+            uiState.sharedExpenses,
+            uiState.personalExpenses,
+            uiState.accounts,
+            uiState.categoryProgressList,
+            uiState.learnedMerchantRules,
+            smsSyncPeriodOption,
+            smsSyncCustomRange
+        ) {
+            viewModel.captureFullStoredDataExport(context)
+        }
+        com.example.ui.screens.FullDataExportDialog(
+            summary = fullExportSummary,
+            onDismiss = { showFullDataExportDialog = false },
+            onSaveFullJsonToFile = {
+                val fresh = viewModel.captureFullStoredDataExport(context)
+                val suggestedName = com.example.data.export.FullDataExporter.suggestFullJsonFileName()
+                val doneMsg = "Saved all data (${fresh.transactionsCount} tx, ${fresh.rawSmsCount} raw SMS, ${fresh.accountsCount} accounts)."
+                pendingFullDataJsonExport = fresh.jsonContent to doneMsg
+                showFullDataExportDialog = false
+                runCatching {
+                    createFullDataJsonLauncher.launch(suggestedName)
+                }.onFailure { err ->
+                    pendingFullDataJsonExport = null
+                    viewModel.notifySettingsBackupError(err.localizedMessage ?: "Unable to open file picker.")
+                }
+            },
+            onShareFullJson = {
+                val fresh = viewModel.captureFullStoredDataExport(context)
+                val suggestedName = com.example.data.export.FullDataExporter.suggestFullJsonFileName()
+                showFullDataExportDialog = false
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_SUBJECT, suggestedName)
+                        putExtra(Intent.EXTRA_TEXT, fresh.jsonContent)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Export All Stored Data")
+                    )
+                    viewModel.notifySettingsBackupResult(
+                        "Shared all stored data (${fresh.transactionsCount} tx & ${fresh.rawSmsCount} raw SMS)."
+                    )
+                }.onFailure { err ->
+                    viewModel.notifySettingsBackupError(err.localizedMessage ?: "Unable to share exported data.")
+                }
+            },
+            onSaveAllRawSmsCsvToFile = {
+                val fresh = viewModel.captureFullStoredDataExport(context)
+                val suggestedName = com.example.data.export.CsvTransactionExporter.suggestRawSmsCsvFileName()
+                pendingCsvExport = Triple(fresh.rawSmsCsvContent, fresh.rawSmsCount, "All Raw SMS")
+                showFullDataExportDialog = false
+                runCatching {
+                    createCsvDocumentLauncher.launch(suggestedName)
+                }.onFailure { err ->
+                    pendingCsvExport = null
+                    viewModel.notifyCsvExportError(err.localizedMessage ?: "Unable to open file picker.")
+                }
+            },
+            onShareAllRawSmsCsv = {
+                val fresh = viewModel.captureFullStoredDataExport(context)
+                val suggestedName = com.example.data.export.CsvTransactionExporter.suggestRawSmsCsvFileName()
+                showFullDataExportDialog = false
+                runCatching {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_SUBJECT, suggestedName)
+                        putExtra(Intent.EXTRA_TEXT, fresh.rawSmsCsvContent)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Export All Raw SMS (CSV)")
+                    )
+                    viewModel.notifySettingsBackupResult("Shared ${fresh.rawSmsCount} stored raw SMS records.")
+                }.onFailure { err ->
+                    viewModel.notifyCsvExportError(err.localizedMessage ?: "Unable to share raw SMS CSV.")
                 }
             }
         )

@@ -239,15 +239,8 @@ fun AccountsTabScreen(
         balanceContributingAccounts.count { it.account.balance != 0.0 }
     }
 
-    val sectionOrder = remember {
-        listOf(
-            AccountSectionType.WALLET,
-            AccountSectionType.BANK,
-            AccountSectionType.DEBIT_CARD,
-            AccountSectionType.CREDIT_CARD
-        )
-    }
-    val groupedBySection = remember(visibleAccountSummaries) {
+    val sectionOrder by LocalAccountSessionManager.accountSectionOrder.collectAsStateWithLifecycle()
+    val groupedBySection = remember(visibleAccountSummaries, sectionOrder) {
         sectionOrder.associateWith { section ->
             visibleAccountSummaries.filter { it.section == section }
         }

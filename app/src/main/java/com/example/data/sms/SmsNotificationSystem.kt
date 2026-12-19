@@ -84,6 +84,8 @@ object TransactionNotificationHelper {
     private val limitAlertsLock = Any()
     private val notifiedSignatures: MutableSet<String> =
         Collections.synchronizedSet(mutableSetOf<String>())
+    private val notifiedPersonalExpenseIds: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf<String>())
     private val notifiedBodyTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun limitAlertPrefs(context: Context) =
@@ -172,6 +174,7 @@ object TransactionNotificationHelper {
     fun clearNotifiedStateForUser(uid: String) {
         if (uid.isBlank()) {
             notifiedSignatures.clear()
+            notifiedPersonalExpenseIds.clear()
             notifiedBodyTimestamps.clear()
             return
         }
@@ -179,7 +182,42 @@ object TransactionNotificationHelper {
         synchronized(notifiedSignatures) {
             notifiedSignatures.removeAll { it.startsWith(prefix) }
         }
+        synchronized(notifiedPersonalExpenseIds) {
+            notifiedPersonalExpenseIds.removeAll { it.startsWith(prefix) }
+        }
         notifiedBodyTimestamps.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    private fun expenseIdDedupVariants(expenseId: String): List<String> {
+        val clean = expenseId.trim()
+        if (clean.isBlank()) return emptyList()
+        val stripped = clean.removePrefix("sms_")
+        return listOf(clean, stripped, "sms_$stripped")
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    fun markPersonalExpenseNotified(uid: String, expenseId: String) {
+        val variants = expenseIdDedupVariants(expenseId)
+        if (variants.isEmpty()) return
+        val scopePrefix = uid.ifBlank { "default" }
+        synchronized(notifiedPersonalExpenseIds) {
+            if (notifiedPersonalExpenseIds.size > 1000) {
+                notifiedPersonalExpenseIds.clear()
+            }
+            variants.forEach { variant ->
+                notifiedPersonalExpenseIds.add("$scopePrefix|$variant")
+            }
+        }
+    }
+
+    fun isPersonalExpenseAlreadyNotified(uid: String, expenseId: String): Boolean {
+        val variants = expenseIdDedupVariants(expenseId)
+        if (variants.isEmpty()) return false
+        val scopePrefix = uid.ifBlank { "default" }
+        synchronized(notifiedPersonalExpenseIds) {
+            return variants.any { variant -> "$scopePrefix|$variant" in notifiedPersonalExpenseIds }
+        }
     }
 
     fun markSignatureNotified(uid: String, candidate: SmsCandidate) {
@@ -195,6 +233,7 @@ object TransactionNotificationHelper {
         notifiedSignatures.add("$uid|${candidate.id}")
         notifiedSignatures.add("$uid|$contentKey")
         adjacentKeys.forEach { notifiedSignatures.add("$uid|$it") }
+        markPersonalExpenseNotified(uid, "sms_${candidate.id}")
         val normalizedBody = SmsInboxReader.normalizeSmsBody(candidate.parsed.smsBody)
         if (normalizedBody.length >= 15) {
             val bodyIdentityKey = "$uid|${candidate.parsed.type.name}|${String.format(Locale.US, "%.2f", candidate.parsed.amount.toDouble())}|$normalizedBody"
@@ -547,8 +586,12 @@ object TransactionNotificationHelper {
             builder.addAction(0, targetCategory, actionPendingIntent)
         }
 
+        val activeUid = resolveActiveAlertUid(context)
+        markPersonalExpenseNotified(activeUid, expenseId)
         runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            val nm = NotificationManagerCompat.from(context)
+            nm.cancel(("fcm_family_$expenseId").hashCode())
+            nm.notify(notificationId, builder.build())
         }
     }
 
@@ -616,11 +659,16 @@ object TransactionNotificationHelper {
         title: String,
         amount: Double,
         category: String,
-        currencySymbol: String = "₹"
+        currencySymbol: String = "₹",
+        memberUid: String = ""
     ) {
         LocalAccountSessionManager.ensureInitialized(context.applicationContext)
         val fcmSettings = LocalAccountSessionManager.fcmPushSettings.value
         if (!fcmSettings.familyTransactionAlertsEnabled) return
+
+        val activeUid = resolveActiveAlertUid(context)
+        if (memberUid.isNotBlank() && memberUid == activeUid) return
+        if (isPersonalExpenseAlreadyNotified(activeUid, expenseId)) return
 
         ensureChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1269,7 +1317,8 @@ object TransactionNotificationHelper {
                 }
             }
 
-            // 5. Post the real-time notification pointing directly to the saved transaction ID
+            // 5. Post the real-time notification pointing directly to the saved transaction ID.
+            // Never post a second Family Sync notification for the user's own SMS transaction.
             showNewTransactionNotification(
                 context = appContext,
                 expenseId = localSavedId,
@@ -1284,20 +1333,6 @@ object TransactionNotificationHelper {
             )
 
             markSignatureNotified(activeUid, candidate)
-
-            if (resolvedHousehold != null && resolvedVisibility == "SHARED") {
-                showFamilyTransactionPushNotification(
-                    context = appContext,
-                    expenseId = localSavedId,
-                    householdId = resolvedHousehold.id,
-                    householdName = resolvedHousehold.name,
-                    memberName = memberDisplayName,
-                    title = merchantTitle,
-                    amount = parsed.amount.toDouble(),
-                    category = candidate.suggestedCategory,
-                    currencySymbol = currencySymbol
-                )
-            }
 
             if (isFirebaseBacked &&
                 repoForCloud != null &&

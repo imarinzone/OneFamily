@@ -60,6 +60,7 @@ object LocalAccountSessionManager {
     private const val KEY_STABILITY_DIAGNOSTICS = "stability_diagnostics_json"
     private const val KEY_HOUSEHOLD_FEATURE_ENABLED = "household_feature_enabled"
     private const val KEY_DEFAULT_TRANSACTIONS_TO_FAMILY = "default_transactions_to_family"
+    private const val KEY_ACCOUNT_SECTION_ORDER = "account_section_order"
     private const val KEY_CUSTOM_CATEGORIES = "custom_categories_json"
     private const val KEY_CUSTOM_CATEGORY_EMOJIS = "custom_category_emojis_json"
     private const val KEY_AMOLED_DARK_ENABLED = "amoled_dark_enabled"
@@ -75,6 +76,7 @@ object LocalAccountSessionManager {
     private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_enabled"
     private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_version_tag"
     private const val KEY_LAST_UPDATE_CHECK_MILLIS = "last_update_check_millis"
+    private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -145,6 +147,17 @@ object LocalAccountSessionManager {
     private val _defaultTransactionsToFamily = MutableStateFlow(true)
     val defaultTransactionsToFamily: StateFlow<Boolean> = _defaultTransactionsToFamily.asStateFlow()
 
+    val DEFAULT_ACCOUNT_SECTION_ORDER: List<com.example.data.model.AccountSectionType> = listOf(
+        com.example.data.model.AccountSectionType.WALLET,
+        com.example.data.model.AccountSectionType.BANK,
+        com.example.data.model.AccountSectionType.DEBIT_CARD,
+        com.example.data.model.AccountSectionType.CREDIT_CARD
+    )
+
+    private val _accountSectionOrder = MutableStateFlow(DEFAULT_ACCOUNT_SECTION_ORDER)
+    val accountSectionOrder: StateFlow<List<com.example.data.model.AccountSectionType>> =
+        _accountSectionOrder.asStateFlow()
+
     private val _customCategories = MutableStateFlow<List<String>>(emptyList())
     val customCategories: StateFlow<List<String>> = _customCategories.asStateFlow()
 
@@ -189,8 +202,13 @@ object LocalAccountSessionManager {
     private val _lastUpdateCheckMillis = MutableStateFlow(0L)
     val lastUpdateCheckMillis: StateFlow<Long> = _lastUpdateCheckMillis.asStateFlow()
 
+    private val _appLockEnabled = MutableStateFlow(false)
+    val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
+
+    fun isInitialized(): Boolean = initialized
 
     fun ensureInitialized(context: Context) {
         val prefs = prefs(context)
@@ -220,6 +238,7 @@ object LocalAccountSessionManager {
                 .ifEmpty { seedInitialStabilityBreadcrumbs() }
             _householdFeatureEnabled.value = prefs.getBoolean(KEY_HOUSEHOLD_FEATURE_ENABLED, false)
             _defaultTransactionsToFamily.value = prefs.getBoolean(KEY_DEFAULT_TRANSACTIONS_TO_FAMILY, true)
+            _accountSectionOrder.value = decodeAccountSectionOrder(prefs.getString(KEY_ACCOUNT_SECTION_ORDER, null))
             _customCategories.value = decodeCustomCategories(prefs.getString(KEY_CUSTOM_CATEGORIES, null))
             _customCategoryEmojis.value = decodeCustomCategoryEmojis(prefs.getString(KEY_CUSTOM_CATEGORY_EMOJIS, null))
             _amoledDarkEnabled.value = prefs.getBoolean(KEY_AMOLED_DARK_ENABLED, false)
@@ -244,6 +263,7 @@ object LocalAccountSessionManager {
             _autoCheckUpdatesEnabled.value = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
             _dismissedUpdateVersionTag.value = prefs.getString(KEY_DISMISSED_UPDATE_TAG, "").orEmpty()
             _lastUpdateCheckMillis.value = prefs.getLong(KEY_LAST_UPDATE_CHECK_MILLIS, 0L)
+            _appLockEnabled.value = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false)
             initialized = true
 
             // Auto-upgrade any already signed-in built-in mock user session so Mock Family data appears immediately
@@ -912,6 +932,58 @@ object LocalAccountSessionManager {
         prefs(context).edit().putBoolean(KEY_DEFAULT_TRANSACTIONS_TO_FAMILY, enabled).apply()
     }
 
+    fun normalizeAccountSectionOrder(
+        raw: List<com.example.data.model.AccountSectionType>
+    ): List<com.example.data.model.AccountSectionType> {
+        val unique = raw.distinct()
+        val missing = DEFAULT_ACCOUNT_SECTION_ORDER.filterNot { it in unique }
+        return unique + missing
+    }
+
+    private fun decodeAccountSectionOrder(raw: String?): List<com.example.data.model.AccountSectionType> {
+        if (raw.isNullOrBlank()) return DEFAULT_ACCOUNT_SECTION_ORDER
+        val parsed = raw.split(",")
+            .mapNotNull { token ->
+                val trimmed = token.trim()
+                com.example.data.model.AccountSectionType.entries.firstOrNull {
+                    it.name.equals(trimmed, ignoreCase = true)
+                }
+            }
+        return normalizeAccountSectionOrder(parsed)
+    }
+
+    fun setAccountSectionOrder(
+        context: Context,
+        order: List<com.example.data.model.AccountSectionType>
+    ) {
+        ensureInitialized(context)
+        val normalized = normalizeAccountSectionOrder(order)
+        _accountSectionOrder.value = normalized
+        prefs(context).edit()
+            .putString(KEY_ACCOUNT_SECTION_ORDER, normalized.joinToString(",") { it.name })
+            .apply()
+    }
+
+    fun moveAccountSection(
+        context: Context,
+        section: com.example.data.model.AccountSectionType,
+        delta: Int
+    ) {
+        ensureInitialized(context)
+        val current = _accountSectionOrder.value.toMutableList()
+        val index = current.indexOf(section)
+        if (index == -1) return
+        val targetIndex = (index + delta).coerceIn(0, current.lastIndex)
+        if (targetIndex == index) return
+        current.removeAt(index)
+        current.add(targetIndex, section)
+        setAccountSectionOrder(context, current)
+    }
+
+    fun resetAccountSectionOrder(context: Context) {
+        setAccountSectionOrder(context, DEFAULT_ACCOUNT_SECTION_ORDER)
+    }
+
     fun setAmoledDarkEnabled(context: Context, enabled: Boolean) {
         ensureInitialized(context)
         _amoledDarkEnabled.value = enabled
@@ -922,6 +994,12 @@ object LocalAccountSessionManager {
         ensureInitialized(context)
         _hapticFeedbackEnabled.value = enabled
         prefs(context).edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled).apply()
+    }
+
+    fun setAppLockEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _appLockEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_APP_LOCK_ENABLED, enabled).apply()
     }
 
     fun setGithubReleaseRepo(context: Context, repoInput: String): String {
@@ -1425,6 +1503,22 @@ object LocalAccountSessionManager {
         prefs(context).edit().putBoolean("initial_sms_sync_done_$userId", completed).apply()
     }
 
+    fun getDeletedAccountResetKeysOnce(context: Context): List<String> {
+        ensureInitialized(context)
+        return decodeStringSet(prefs(context).getString(KEY_DELETED_RESET_KEYS, null)).sorted()
+    }
+
+    fun getInitialSmsSyncDoneMapOnce(context: Context): Map<String, Boolean> {
+        ensureInitialized(context)
+        val all = prefs(context).all
+        return all.entries
+            .filter { (key, _) -> key.startsWith("initial_sms_sync_done_") }
+            .associate { (key, value) ->
+                key.removePrefix("initial_sms_sync_done_") to ((value as? Boolean) ?: false)
+            }
+            .toSortedMap()
+    }
+
     /**
      * Checks whether [uid] or [email] was previously deleted by the user. If so, consumes the
      * deletion marker, wipes any residual local state, and resets `initial_sms_sync_done_$uid`
@@ -1830,6 +1924,22 @@ object LocalAccountDataStore {
 
     fun getAllCachedAccounts(): List<FinancialAccount> = accountsFlow.value
 
+    fun getAllProfilesOnce(): List<UserProfile> = profilesFlow.value.values.toList()
+
+    fun getAllHouseholdsOnce(): List<Household> = householdsFlow.value.values.toList()
+
+    fun getAllExpensesOnce(): List<ExpenseTransaction> = expensesFlow.value
+
+    fun getAllBudgetsOnce(): List<CategoryBudget> = budgetsFlow.value
+
+    fun getPendingCloudSyncKeysOnce(): List<String> = synchronized(storeLock) {
+        pendingCloudSyncKeys.sorted()
+    }
+
+    fun getAllLinkedDuplicateSnapshotsOnce(): Map<String, List<ExpenseTransaction>> = synchronized(storeLock) {
+        linkedDuplicateSnapshots.mapValues { (_, list) -> list.toList() }
+    }
+
     private val storeLock = Any()
     private val accountTimestampMap = mutableMapOf<String, Long>()
     private val accountBalanceTimestampMap = mutableMapOf<String, Long>()
@@ -1838,6 +1948,8 @@ object LocalAccountDataStore {
 
     private var appContext: Context? = null
     private var loaded = false
+
+    fun isInitialized(): Boolean = loaded
 
     fun ensureInitialized(context: Context) {
         appContext = context.applicationContext

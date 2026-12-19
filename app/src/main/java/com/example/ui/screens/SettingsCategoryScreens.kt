@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,18 +37,25 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
@@ -57,6 +65,8 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
@@ -96,22 +106,29 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.LocalAccountSessionManager
 import com.example.data.model.AccountSectionType
@@ -127,6 +144,7 @@ import com.example.data.model.WallpaperColorAccent
 import com.example.data.model.WallpaperDensity
 import com.example.data.model.WallpaperPatternStyle
 import com.example.data.model.WallpaperSettings
+import com.example.data.rules.RefundLinkSuggestion
 import com.example.data.update.AppUpdateUiState
 import com.example.data.update.GithubReleaseInfo
 import com.example.ui.components.AddEditCreditCardRuleDialog
@@ -188,6 +206,9 @@ internal fun SettingsCategoryListPage(
     expertModeEnabled: Boolean,
     learnedRulesCount: Int = 0,
     selfTransfersAutoExcluded: Boolean = true,
+    refundSuggestions: List<RefundLinkSuggestion> = emptyList(),
+    onReviewRefundSuggestion: (RefundLinkSuggestion) -> Unit = {},
+    onDismissRefundSuggestion: (String) -> Unit = {},
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
     onDownloadLatestUpdateClick: (GithubReleaseInfo) -> Unit = {},
     onSelectCategory: (SettingsCategory) -> Unit
@@ -195,6 +216,7 @@ internal fun SettingsCategoryListPage(
     val dimens = LocalAppDimens.current
     val performHaptic = rememberAppHapticPerformer()
     val categories = SettingsCategory.entries
+    val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier
@@ -226,12 +248,31 @@ internal fun SettingsCategoryListPage(
             }
         }
 
+        if (refundSuggestions.isNotEmpty()) {
+            item(key = "settings_hub_refund_suggestion_banner") {
+                RefundSuggestionHomeBanner(
+                    suggestions = refundSuggestions,
+                    currencySymbol = currency,
+                    onReviewAndLink = onReviewRefundSuggestion,
+                    onDismissSuggestion = onDismissRefundSuggestion,
+                    modifier = Modifier
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .padding(bottom = 12.dp)
+                )
+            }
+        }
+
         itemsIndexed(categories, key = { _, category -> category.name }) { index, category ->
             val subtitle = when (category) {
-                SettingsCategory.ACCOUNT -> if (currentUserEmail.isNotBlank()) {
-                    "$displayName · $currentUserEmail"
-                } else {
-                    "Profile, sign out, and account data"
+                SettingsCategory.ACCOUNT -> buildString {
+                    if (currentUserEmail.isNotBlank()) {
+                        append("$displayName · $currentUserEmail")
+                    } else {
+                        append("Profile, account order, sign out & data")
+                    }
+                    if (appLockEnabled) {
+                        append(" · App Lock on")
+                    }
                 }
                 SettingsCategory.APPEARANCE -> if (isDarkActive) {
                     "Dark theme, colors, and wallpaper"
@@ -254,7 +295,9 @@ internal fun SettingsCategoryListPage(
                 SettingsCategory.NOTIFICATIONS -> "Alerts, summary timings, and limit threshold"
                 SettingsCategory.SMS_SYNC -> "${smsSyncPeriodOption.formatRangeSummary(smsSyncCustomRange)} · Bank & UPI receipts"
                 SettingsCategory.LEARNED_RULES -> buildString {
-                    if (learnedRulesCount > 0) {
+                    if (refundSuggestions.isNotEmpty()) {
+                        append("${refundSuggestions.size} refund/duplicate ${if (refundSuggestions.size == 1) "alert" else "alerts"} to review")
+                    } else if (learnedRulesCount > 0) {
                         append("$learnedRulesCount merchant ${if (learnedRulesCount == 1) "rule" else "rules"}")
                         if (selfTransfersAutoExcluded) append(" · Self-transfers auto-excluded")
                     } else if (selfTransfersAutoExcluded) {
@@ -263,7 +306,7 @@ internal fun SettingsCategoryListPage(
                         append("Auto-categorize, auto-exclude & refund rules")
                     }
                 }
-                SettingsCategory.CURRENCY_DATA -> "Preferred currency ($currency) and CSV export"
+                SettingsCategory.CURRENCY_DATA -> "Preferred currency ($currency), full data & raw SMS export"
                 SettingsCategory.ADVANCED -> if (expertModeEnabled) {
                     "Card targets, custom limits & diagnostics enabled"
                 } else {
@@ -357,6 +400,22 @@ internal fun SettingsCategoryListPage(
                         }
                     }
 
+                    if (category == SettingsCategory.LEARNED_RULES && refundSuggestions.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.testTag("settings_learned_rules_refund_badge")
+                        ) {
+                            Text(
+                                text = "${refundSuggestions.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
@@ -421,8 +480,12 @@ internal fun AccountSettingsPage(
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
+    val context = LocalContext.current
     val performHaptic = rememberAppHapticPerformer()
     val backendState by com.example.data.selfhost.SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
+    val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
+    val isDeviceSecure = remember(context) { com.example.ui.auth.AppLockHelper.isDeviceSecure(context) }
+    var appLockUnavailableHint by remember { mutableStateOf<String?>(null) }
     var editableUserName by remember(displayName) { mutableStateOf(displayName) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -523,6 +586,90 @@ internal fun AccountSettingsPage(
                         }
                     }
                 }
+            }
+
+            // App Lock (Fingerprint / Device PIN) Card
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("app_lock_settings_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (appLockEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(dimens.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SquircleIconBadge(
+                                icon = Icons.Default.Fingerprint,
+                                tint = MaterialTheme.colorScheme.primary,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentDescription = "App Lock"
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "App Lock (Fingerprint / PIN)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        appLockEnabled -> "Protected with device fingerprint or PIN when opening"
+                                        isDeviceSecure -> "Require device fingerprint or PIN on app launch"
+                                        else -> "Set a screen lock (PIN, pattern, or fingerprint) in Android Settings first"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            M3CheckmarkSwitch(
+                                checked = appLockEnabled,
+                                onCheckedChange = { enable ->
+                                    performHaptic()
+                                    if (enable && !com.example.ui.auth.AppLockHelper.isDeviceSecure(context)) {
+                                        appLockUnavailableHint = "Please set up a Fingerprint, Pattern, or PIN screen lock in Android Settings first."
+                                    } else {
+                                        appLockUnavailableHint = null
+                                        LocalAccountSessionManager.setAppLockEnabled(context, enable)
+                                    }
+                                },
+                                modifier = Modifier.testTag("app_lock_switch")
+                            )
+                        }
+                        if (!appLockUnavailableHint.isNullOrBlank()) {
+                            Text(
+                                text = appLockUnavailableHint.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("app_lock_unavailable_hint")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Account Section Display Order Card
+            item {
+                AccountSectionOrderCard(
+                    modifier = Modifier.padding(horizontal = dimens.horizontalPadding)
+                )
             }
 
             // Self-Host Firebase Backend Card
@@ -2841,6 +2988,7 @@ internal fun CurrencyAndExportSettingsPage(
     currency: String,
     onUpdatePreferredCurrency: (String) -> Unit,
     onExportCsvClick: () -> Unit,
+    onFullDataExportClick: () -> Unit = {},
     onSettingsBackupClick: () -> Unit = {},
     onBackClick: () -> Unit
 ) {
@@ -2857,14 +3005,14 @@ internal fun CurrencyAndExportSettingsPage(
             contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // Card 1 of 3: Preferred Currency
+            // Card 1 of 4: Preferred Currency
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("family_currency_settings_card"),
-                    shape = groupedCardShape(index = 0, count = 3),
+                    shape = groupedCardShape(index = 0, count = 4),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -2990,14 +3138,79 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 2 of 3: Export Transactions (CSV)
+            // Card 2 of 4: Export All Stored Data (Complete JSON + Raw SMS CSV)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
+                        .testTag("full_data_export_settings_card"),
+                    shape = groupedCardShape(index = 1, count = 4),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            SquircleIconBadge(
+                                icon = Icons.Default.Storage,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentDescription = "Export All Stored Data"
+                            )
+                            Column {
+                                Text(
+                                    text = "Export All Stored Data",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Every record: transactions, raw SMS, accounts, budgets & rules",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        FilledTonalButton(
+                            onClick = {
+                                performHaptic()
+                                onFullDataExportClick()
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("settings_export_all_data_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Storage,
+                                contentDescription = "Export All Stored Data",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("All Data")
+                        }
+                    }
+                }
+            }
+
+            // Card 3 of 4: Export Transactions (CSV)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("export_csv_settings_card"),
-                    shape = groupedCardShape(index = 1, count = 3),
+                    shape = groupedCardShape(index = 2, count = 4),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -3026,7 +3239,7 @@ internal fun CurrencyAndExportSettingsPage(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Download by FY, year, month, or date range",
+                                    text = "Includes all fields, notes, refund links & raw SMS by range",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -3055,14 +3268,14 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 3 of 3: Transfer Settings & Rules (New Phone Setup)
+            // Card 4 of 4: Transfer Settings & Rules (New Phone Setup)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("settings_rules_backup_card"),
-                    shape = groupedCardShape(index = 2, count = 3),
+                    shape = groupedCardShape(index = 3, count = 4),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -3307,3 +3520,238 @@ internal fun AdvancedSettingsPage(
         }
     }
 }
+
+@Composable
+internal fun AccountSectionOrderCard(
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val dimens = LocalAppDimens.current
+    val density = LocalDensity.current
+    val performHaptic = rememberAppHapticPerformer()
+    val sectionOrder by LocalAccountSessionManager.accountSectionOrder.collectAsStateWithLifecycle()
+    val currentSectionOrder by rememberUpdatedState(sectionOrder)
+    val isDefaultOrder = sectionOrder == LocalAccountSessionManager.DEFAULT_ACCOUNT_SECTION_ORDER
+
+    var draggedSection by remember { mutableStateOf<AccountSectionType?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var rowHeightsPx by remember { mutableStateOf<Map<AccountSectionType, Int>>(emptyMap()) }
+    val rowSpacingPx = with(density) { 6.dp.toPx() }
+    val defaultRowHeightPx = with(density) { 56.dp.toPx() }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings_account_section_order_card"),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(dimens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SquircleIconBadge(
+                    icon = Icons.Default.SwapVert,
+                    tint = MaterialTheme.colorScheme.primary,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentDescription = "Account Section Order"
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Account Section Order",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Long-press & drag a section between rows to reorder",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!isDefaultOrder) {
+                    TextButton(
+                        onClick = {
+                            performHaptic()
+                            LocalAccountSessionManager.resetAccountSectionOrder(context)
+                        },
+                        modifier = Modifier.testTag("account_order_reset_button")
+                    ) {
+                        Text("Reset")
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                sectionOrder.forEachIndexed { index, section ->
+                    val tagSuffix = section.name.lowercase()
+                    val isDragging = draggedSection == section
+                    val sectionIcon = when (section) {
+                        AccountSectionType.WALLET -> Icons.Default.AccountBalanceWallet
+                        AccountSectionType.BANK -> Icons.Default.AccountBalance
+                        AccountSectionType.DEBIT_CARD,
+                        AccountSectionType.CREDIT_CARD -> Icons.Default.CreditCard
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDragging) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = if (isDragging) {
+                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        },
+                        shadowElevation = if (isDragging) 8.dp else 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .onSizeChanged { size ->
+                                if (rowHeightsPx[section] != size.height && size.height > 0) {
+                                    rowHeightsPx = rowHeightsPx + (section to size.height)
+                                }
+                            }
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .pointerInput(section) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        performHaptic()
+                                        draggedSection = section
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggedSection = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggedSection = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetY += dragAmount.y
+                                        val liveOrder = currentSectionOrder
+                                        val currentIdx = liveOrder.indexOf(section)
+                                        if (currentIdx == -1) return@detectDragGesturesAfterLongPress
+
+                                        val currentH = (rowHeightsPx[section]?.toFloat() ?: defaultRowHeightPx) + rowSpacingPx
+                                        if (dragOffsetY > currentH * 0.55f && currentIdx < liveOrder.lastIndex) {
+                                            val neighbor = liveOrder[currentIdx + 1]
+                                            val step = (rowHeightsPx[neighbor]?.toFloat() ?: defaultRowHeightPx) + rowSpacingPx
+                                            LocalAccountSessionManager.moveAccountSection(context, section, 1)
+                                            dragOffsetY -= step
+                                            performHaptic()
+                                        } else if (dragOffsetY < -currentH * 0.55f && currentIdx > 0) {
+                                            val neighbor = liveOrder[currentIdx - 1]
+                                            val step = (rowHeightsPx[neighbor]?.toFloat() ?: defaultRowHeightPx) + rowSpacingPx
+                                            LocalAccountSessionManager.moveAccountSection(context, section, -1)
+                                            dragOffsetY += step
+                                            performHaptic()
+                                        }
+                                    }
+                                )
+                            }
+                            .testTag("account_order_row_$tagSuffix")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DragIndicator,
+                                contentDescription = "Long press and drag to reorder ${section.title}",
+                                tint = if (isDragging) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = sectionIcon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = section.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDragging) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    performHaptic()
+                                    LocalAccountSessionManager.moveAccountSection(context, section, -1)
+                                },
+                                enabled = index > 0,
+                                modifier = Modifier.testTag("account_order_move_up_$tagSuffix")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Move ${section.title} up"
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    performHaptic()
+                                    LocalAccountSessionManager.moveAccountSection(context, section, 1)
+                                },
+                                enabled = index < sectionOrder.lastIndex,
+                                modifier = Modifier.testTag("account_order_move_down_$tagSuffix")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Move ${section.title} down"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
