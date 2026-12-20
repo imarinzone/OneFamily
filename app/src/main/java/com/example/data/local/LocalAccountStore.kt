@@ -2877,6 +2877,90 @@ object LocalAccountDataStore {
     fun getHouseholdOnce(householdId: String): Household? =
         householdsFlow.value[householdId]
 
+    fun getCachedHouseholdForUser(uid: String): Household? {
+        if (uid.isBlank()) return null
+        val profile = profilesFlow.value[uid] ?: return null
+        val hid = profile.activeHouseholdId
+        if (hid.isBlank()) return null
+        val household = householdsFlow.value[hid] ?: return null
+        return if (household.memberUids.isEmpty() || uid in household.memberUids) {
+            household
+        } else {
+            null
+        }
+    }
+
+    fun cacheRemoteUserProfile(profile: UserProfile) = synchronized(storeLock) {
+        val uid = profile.uid.ifBlank { profile.id }.trim()
+        if (uid.isBlank()) return@synchronized
+        val current = profilesFlow.value.toMutableMap()
+        val existing = current[uid]
+        val normalized = profile.copy(
+            id = profile.id.ifBlank { uid },
+            uid = uid,
+            displayName = profile.displayName.ifBlank { existing?.displayName.orEmpty() },
+            email = profile.email.ifBlank { existing?.email.orEmpty() },
+            photoUrl = profile.photoUrl.ifBlank { existing?.photoUrl.orEmpty() },
+            currencySymbol = profile.currencySymbol.ifBlank { existing?.currencySymbol ?: "₹" }
+        )
+        if (existing == null ||
+            existing.activeHouseholdId != normalized.activeHouseholdId ||
+            existing.displayName != normalized.displayName ||
+            existing.email != normalized.email ||
+            existing.personalMonthlyBudget != normalized.personalMonthlyBudget ||
+            existing.currencySymbol != normalized.currencySymbol ||
+            existing.photoUrl != normalized.photoUrl
+        ) {
+            current[uid] = normalized
+            profilesFlow.value = current
+            saveProfiles(current)
+        }
+    }
+
+    fun cacheRemoteHousehold(household: Household, activeUid: String? = null) = synchronized(storeLock) {
+        if (household.id.isBlank()) return@synchronized
+        val hMap = householdsFlow.value.toMutableMap()
+        val existing = hMap[household.id]
+        if (existing == null ||
+            existing.name != household.name ||
+            existing.ownerUid != household.ownerUid ||
+            existing.joinCode != household.joinCode ||
+            existing.memberUids != household.memberUids ||
+            existing.memberNames != household.memberNames ||
+            existing.memberEmails != household.memberEmails ||
+            existing.invitedEmails != household.invitedEmails ||
+            existing.monthlyBudgetLimit != household.monthlyBudgetLimit ||
+            existing.currencySymbol != household.currencySymbol
+        ) {
+            hMap[household.id] = household
+            householdsFlow.value = hMap
+            saveHouseholds(hMap)
+        }
+        val uid = activeUid?.trim().orEmpty()
+        if (uid.isNotBlank() && (household.memberUids.isEmpty() || uid in household.memberUids)) {
+            val pMap = profilesFlow.value.toMutableMap()
+            val prof = pMap[uid]
+            if (prof != null && prof.activeHouseholdId != household.id) {
+                pMap[uid] = prof.copy(activeHouseholdId = household.id, updatedAt = Timestamp.now())
+                profilesFlow.value = pMap
+                saveProfiles(pMap)
+            } else if (prof == null) {
+                pMap[uid] = UserProfile(
+                    id = uid,
+                    uid = uid,
+                    email = household.memberEmails[uid].orEmpty(),
+                    displayName = household.memberNames[uid].orEmpty().ifBlank { "Family Member" },
+                    activeHouseholdId = household.id,
+                    currencySymbol = household.currencySymbol.ifBlank { "₹" },
+                    createdAt = Timestamp.now(),
+                    updatedAt = Timestamp.now()
+                )
+                profilesFlow.value = pMap
+                saveProfiles(pMap)
+            }
+        }
+    }
+
     fun observeEmailInvitedHouseholds(userEmail: String): Flow<List<Household>> {
         val norm = userEmail.trim().lowercase()
         return householdsFlow.map { map ->

@@ -1152,9 +1152,7 @@ object TransactionNotificationHelper {
 
             // 2. Resolve profile & household from fast local cache first
             val cachedProfile = LocalAccountDataStore.getUserProfileOnce(activeUid)
-            val cachedHousehold = cachedProfile?.activeHouseholdId?.takeIf { it.isNotBlank() }?.let {
-                LocalAccountDataStore.getHouseholdOnce(it)
-            }
+            val cachedHousehold = LocalAccountDataStore.getCachedHouseholdForUser(activeUid)
 
             val parsed = candidate.parsed
             val isIncome = parsed.type == TransactionType.INCOME
@@ -1253,54 +1251,103 @@ object TransactionNotificationHelper {
             var remoteSharedResolved = effectiveShared
 
             if (isFirebaseBacked && repoForCloud != null) {
-                val remoteHousehold = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                var remoteHouseholdLookupTimedOut = false
+                val remoteHouseholdResult = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
                     runCatching {
-                        val remoteProfile = repoForCloud.getUserProfileOnce() ?: cachedProfile
-                        remoteProfile?.activeHouseholdId?.takeIf { it.isNotBlank() }?.let {
-                            repoForCloud.getHouseholdOnce(it)
+                        val remoteProfile = repoForCloud.getUserProfileOnce()
+                        when {
+                            remoteProfile == null -> null to true
+                            remoteProfile.activeHouseholdId.isBlank() -> null to false
+                            else -> {
+                                val hh = repoForCloud.getHouseholdOnce(remoteProfile.activeHouseholdId)
+                                hh to (hh == null)
+                            }
                         }
                     }.getOrNull()
-                } ?: cachedHousehold
+                }
+                val remoteHousehold = when {
+                    remoteHouseholdResult == null -> {
+                        remoteHouseholdLookupTimedOut = true
+                        cachedHousehold
+                    }
+                    remoteHouseholdResult.second -> {
+                        remoteHouseholdLookupTimedOut = true
+                        cachedHousehold
+                    }
+                    else -> remoteHouseholdResult.first
+                }
                 remoteSharedResolved = remoteHousehold != null && defaultToFamily
                 resolvedHousehold = remoteHousehold
                 resolvedVisibility = if (remoteSharedResolved) "SHARED" else "PERSONAL"
                 resolvedHouseholdId = if (remoteSharedResolved) remoteHousehold?.id.orEmpty() else ""
 
-                // Bound initial Firestore enqueue before notification so goAsync() never expires on slow network;
-                // LocalAccountDataStore.markPendingCloudSync guarantees background reconciliation if timed out.
-                kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                    val saveResult = repoForCloud.addExpense(
-                        userName = memberDisplayName,
-                        household = remoteHousehold,
-                        title = merchantTitle,
-                        amount = parsed.amount.toDouble(),
-                        type = if (isIncome) "INCOME" else "EXPENSE",
-                        category = candidate.suggestedCategory,
-                        accountName = candidate.suggestedAccountName,
-                        paymentMode = candidate.suggestedPaymentMode,
-                        tags = txTags,
-                        notes = txNotes,
-                        isShared = remoteSharedResolved,
-                        smsSignature = candidate.id,
-                        rawSmsSender = parsed.sender,
-                        rawSmsBody = parsed.smsBody,
-                        rawSmsReceivedAtMillis = parsed.timestamp,
-                        rawSmsBankName = parsed.bankName,
-                        referenceNumber = parsed.reference.orEmpty(),
-                        isExcludedFromExpense = candidate.suggestedExcluded,
-                        transactionDateMillis = parsed.timestamp,
-                        customDocId = localSavedId,
-                        skipExistingSignatureScan = true
-                    )
-                    saveResult.onSuccess {
-                        LocalAccountDataStore.clearPendingCloudSync(activeUid, localSavedId)
-                    }.onFailure { err ->
-                        LocalAccountSessionManager.recordDiagnostic(
-                            context = appContext,
-                            subsystem = "SMS_REALTIME_SYNC",
-                            severity = "NON_FATAL",
-                            message = "Firestore real-time SMS write deferred (${err.javaClass.simpleName}): ${err.localizedMessage.orEmpty()}"
+                // If remote resolved a family household that wasn't cached locally yet, update the local copy too.
+                if (remoteSharedResolved != effectiveShared) {
+                    runCatching {
+                        LocalAccountDataStore.addExpense(
+                            uid = activeUid,
+                            userName = memberDisplayName,
+                            household = resolvedHousehold,
+                            title = merchantTitle,
+                            amount = parsed.amount.toDouble(),
+                            type = if (isIncome) "INCOME" else "EXPENSE",
+                            category = candidate.suggestedCategory,
+                            accountName = candidate.suggestedAccountName,
+                            paymentMode = candidate.suggestedPaymentMode,
+                            tags = txTags,
+                            notes = txNotes,
+                            isShared = remoteSharedResolved,
+                            smsSignature = candidate.id,
+                            rawSmsSender = parsed.sender,
+                            rawSmsBody = parsed.smsBody,
+                            rawSmsReceivedAtMillis = parsed.timestamp,
+                            referenceNumber = parsed.reference.orEmpty(),
+                            isExcludedFromExpense = candidate.suggestedExcluded,
+                            transactionDateMillis = parsed.timestamp,
+                            customDocId = localSavedId
                         )
+                    }
+                }
+
+                // If user defaults to Family and household lookup timed out, keep pending sync so we never permanently misroute to Personal.
+                val deferUntilHouseholdKnown = defaultToFamily && remoteHousehold == null && remoteHouseholdLookupTimedOut
+                if (!deferUntilHouseholdKnown) {
+                    // Bound initial Firestore enqueue before notification so goAsync() never expires on slow network;
+                    // LocalAccountDataStore.markPendingCloudSync guarantees background reconciliation if timed out.
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        val saveResult = repoForCloud.addExpense(
+                            userName = memberDisplayName,
+                            household = remoteHousehold,
+                            title = merchantTitle,
+                            amount = parsed.amount.toDouble(),
+                            type = if (isIncome) "INCOME" else "EXPENSE",
+                            category = candidate.suggestedCategory,
+                            accountName = candidate.suggestedAccountName,
+                            paymentMode = candidate.suggestedPaymentMode,
+                            tags = txTags,
+                            notes = txNotes,
+                            isShared = remoteSharedResolved,
+                            smsSignature = candidate.id,
+                            rawSmsSender = parsed.sender,
+                            rawSmsBody = parsed.smsBody,
+                            rawSmsReceivedAtMillis = parsed.timestamp,
+                            rawSmsBankName = parsed.bankName,
+                            referenceNumber = parsed.reference.orEmpty(),
+                            isExcludedFromExpense = candidate.suggestedExcluded,
+                            transactionDateMillis = parsed.timestamp,
+                            customDocId = localSavedId,
+                            skipExistingSignatureScan = true
+                        )
+                        saveResult.onSuccess {
+                            LocalAccountDataStore.clearPendingCloudSync(activeUid, localSavedId)
+                        }.onFailure { err ->
+                            LocalAccountSessionManager.recordDiagnostic(
+                                context = appContext,
+                                subsystem = "SMS_REALTIME_SYNC",
+                                severity = "NON_FATAL",
+                                message = "Firestore real-time SMS write deferred (${err.javaClass.simpleName}): ${err.localizedMessage.orEmpty()}"
+                            )
+                        }
                     }
                 }
             }
@@ -1402,9 +1449,7 @@ object TransactionNotificationHelper {
             val activeUid = firebaseUser?.uid ?: localUser?.uid ?: return@withLock
 
             val cachedProfile = LocalAccountDataStore.getUserProfileOnce(activeUid)
-            val cachedHousehold = cachedProfile?.activeHouseholdId
-                ?.takeIf { it.isNotBlank() }
-                ?.let { LocalAccountDataStore.getHouseholdOnce(it) }
+            val cachedHousehold = LocalAccountDataStore.getCachedHouseholdForUser(activeUid)
             val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
             val effectiveShared = cachedHousehold != null && defaultToFamily
 
@@ -1418,14 +1463,23 @@ object TransactionNotificationHelper {
 
             if (isFirebaseBacked) {
                 val repo = OneFamilyRepository(appContext)
-                val remoteHousehold = kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                val remoteHouseholdResult = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
                     runCatching {
-                        val remoteProfile = repo.getUserProfileOnce() ?: cachedProfile
-                        remoteProfile?.activeHouseholdId?.takeIf { it.isNotBlank() }?.let {
-                            repo.getHouseholdOnce(it)
+                        val remoteProfile = repo.getUserProfileOnce()
+                        when {
+                            remoteProfile == null -> null to true
+                            remoteProfile.activeHouseholdId.isBlank() -> null to false
+                            else -> {
+                                val hh = repo.getHouseholdOnce(remoteProfile.activeHouseholdId)
+                                hh to (hh == null)
+                            }
                         }
                     }.getOrNull()
-                } ?: cachedHousehold
+                }
+                val remoteHousehold = when {
+                    remoteHouseholdResult == null || remoteHouseholdResult.second -> cachedHousehold
+                    else -> remoteHouseholdResult.first
+                }
                 val memberDisplayName = cachedProfile?.displayName?.takeIf { it.isNotBlank() }
                     ?: firebaseUser?.displayName?.takeIf { it.isNotBlank() }
                     ?: localUser?.displayName?.takeIf { it.isNotBlank() }

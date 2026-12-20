@@ -885,21 +885,43 @@ class OneFamilyViewModel(
         }
     }
 
+    private suspend fun resolveActiveHouseholdForWrite(
+        timeoutMs: Long = 3_000L
+    ): Pair<Household?, Boolean> {
+        val state = uiState.value
+        val inMemory = state.joinedHousehold ?: state.household
+        if (inMemory != null) return inMemory to false
+
+        val cached = LocalAccountDataStore.getCachedHouseholdForUser(currentUserId)
+        if (cached != null) return cached to false
+
+        val remoteResult = withTimeoutOrNull(timeoutMs) {
+            runCatching {
+                val profile = repository.getUserProfileOnce()
+                when {
+                    profile == null -> null to true
+                    profile.activeHouseholdId.isBlank() -> null to false
+                    else -> {
+                        val hh = repository.getHouseholdOnce(profile.activeHouseholdId)
+                        hh to (hh == null)
+                    }
+                }
+            }.getOrNull()
+        }
+        return remoteResult ?: (null to true)
+    }
+
     private suspend fun reconcilePendingRealtimeSmsInternal() {
         if (repository.isLocalModePublic(currentUserId)) return
         val pendingList = LocalAccountDataStore.getPendingCloudSyncExpenses(currentUserId)
         if (pendingList.isEmpty()) return
 
-        val state = uiState.value
-        val activeHousehold = state.joinedHousehold ?: state.household ?: withTimeoutOrNull(2_500L) {
-            runCatching {
-                repository.getUserProfileOnce()
-                    ?.activeHouseholdId
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { repository.getHouseholdOnce(it) }
-            }.getOrNull()
-        }
         val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
+        val (activeHousehold, lookupUncertain) = resolveActiveHouseholdForWrite(timeoutMs = 3_000L)
+        if (defaultToFamily && activeHousehold == null && lookupUncertain) {
+            // Household hasn't loaded yet; keep pending entries queued so they route to Family once resolved.
+            return
+        }
         val effectiveShared = activeHousehold != null && defaultToFamily
 
         for (tx in pendingList) {
@@ -2606,14 +2628,7 @@ class OneFamilyViewModel(
                 runCatching { reconcilePendingRealtimeSmsInternal() }
 
                 val state = uiState.value
-                val household = state.joinedHousehold ?: state.household ?: withTimeoutOrNull(4_000L) {
-                    runCatching {
-                        repository.getUserProfileOnce()
-                            ?.activeHouseholdId
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { repository.getHouseholdOnce(it) }
-                    }.getOrNull()
-                }
+                val (household, _) = resolveActiveHouseholdForWrite(timeoutMs = 4_000L)
 
                 val stateSignatures = (state.personalExpenses + state.sharedExpenses)
                     .flatMap { tx ->
@@ -2912,7 +2927,7 @@ class OneFamilyViewModel(
             baseCandidate
         }
         val state = uiState.value
-        val activeHousehold = state.joinedHousehold ?: state.household
+        val activeHousehold = state.joinedHousehold ?: state.household ?: LocalAccountDataStore.getCachedHouseholdForUser(currentUserId)
         val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
         importSmsCandidate(
             candidate = effectiveCandidate,
@@ -2932,7 +2947,7 @@ class OneFamilyViewModel(
     ) {
         viewModelScope.launch {
             val state = uiState.value
-            val targetHousehold = state.joinedHousehold ?: state.household
+            val (targetHousehold, _) = resolveActiveHouseholdForWrite()
             val parsed = candidate.parsed
             val isIncome = parsed.type == TransactionType.INCOME
             val category = customCategory ?: candidate.suggestedCategory
@@ -3028,7 +3043,7 @@ class OneFamilyViewModel(
             val list = _smsCandidates.value
             if (list.isEmpty()) return@launch
             val state = uiState.value
-            val targetHousehold = state.joinedHousehold ?: state.household
+            val (targetHousehold, _) = resolveActiveHouseholdForWrite()
             val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
             val effectiveShared = forceShared ?: (targetHousehold != null && defaultToFamily)
             val userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" }
@@ -3092,7 +3107,7 @@ class OneFamilyViewModel(
             }
             addCustomCategory(normalizedCategory, context = context)
             val state = uiState.value
-            val targetHousehold = state.joinedHousehold ?: state.household
+            val (targetHousehold, _) = resolveActiveHouseholdForWrite()
             val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
             val shareFlag = isShared && targetHousehold != null
 
@@ -3391,7 +3406,7 @@ class OneFamilyViewModel(
             addCustomCategory(normalizedCategory)
             val tags = ExpenseTransaction.sanitizeTags(tagsInput.split(",", " "))
 
-            val targetHousehold = uiState.value.joinedHousehold ?: uiState.value.household
+            val (targetHousehold, _) = resolveActiveHouseholdForWrite()
             repository.updateExpense(
                 existing = original,
                 household = targetHousehold,

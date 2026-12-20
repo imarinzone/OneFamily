@@ -678,10 +678,16 @@ private fun InteractiveReceiptSheet(
     }
     var tagDraftInput by remember(initialTagsInput) { mutableStateOf("") }
     var notes by remember { mutableStateOf(initialNotes) }
+    var userTouchedScope by remember { mutableStateOf(false) }
     var isShared by remember { mutableStateOf(initialIsShared && hasHousehold) }
     var isExcludedFromExpense by remember { mutableStateOf(initialIsExcludedFromExpense) }
     var txDateMillis by remember { mutableLongStateOf(initialDateMillis) }
     val isEditMode = showDeleteButton
+    LaunchedEffect(initialIsShared, hasHousehold, isEditMode) {
+        if (!isEditMode && !userTouchedScope) {
+            isShared = initialIsShared && hasHousehold
+        }
+    }
     var userEditedCategory by remember { mutableStateOf(false) }
     var userEditedExcluded by remember { mutableStateOf(false) }
     var autoAppliedRuleBadge by remember { mutableStateOf<String?>(null) }
@@ -1154,6 +1160,7 @@ private fun InteractiveReceiptSheet(
                                         onClick = {
                                             if (isShared) {
                                                 performHaptic()
+                                                userTouchedScope = true
                                                 isShared = false
                                             }
                                         },
@@ -1184,6 +1191,7 @@ private fun InteractiveReceiptSheet(
                                         onClick = {
                                             if (!isShared) {
                                                 performHaptic()
+                                                userTouchedScope = true
                                                 isShared = true
                                             }
                                         },

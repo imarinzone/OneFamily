@@ -92,7 +92,9 @@ class OneFamilyRepository(
             .snapshots()
             .map { snapshot ->
                 if (snapshot.exists()) {
-                    snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.also {
+                        LocalAccountDataStore.cacheRemoteUserProfile(it)
+                    }
                 } else {
                     null
                 }
@@ -113,7 +115,9 @@ class OneFamilyRepository(
                 db.collection("users").document(uid).get().await()
             }
             if (snap != null && snap.exists()) {
-                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.also {
+                    LocalAccountDataStore.cacheRemoteUserProfile(it)
+                }
             } else {
                 LocalAccountDataStore.getUserProfileOnce(uid)
             }
@@ -130,7 +134,9 @@ class OneFamilyRepository(
                 db.collection("households").document(householdId).get().await()
             }
             if (snap != null && snap.exists()) {
-                snap.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                snap.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.also {
+                    LocalAccountDataStore.cacheRemoteHousehold(it, currentFirebaseUser?.uid)
+                }
             } else {
                 LocalAccountDataStore.getHouseholdOnce(householdId)
             }
@@ -162,12 +168,7 @@ class OneFamilyRepository(
             } else if (existing.exists()) {
                 val loaded = existing.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?: UserProfile(id = uid, uid = uid, displayName = displayName, email = email)
-                LocalAccountDataStore.ensureUserProfile(
-                    uid = uid,
-                    displayName = loaded.displayName.ifBlank { displayName },
-                    email = loaded.email.ifBlank { email },
-                    photoUrl = loaded.photoUrl.ifBlank { photoUrl }
-                )
+                LocalAccountDataStore.cacheRemoteUserProfile(loaded)
                 loaded
             } else {
                 // Confirmed brand-new Firestore user document (first-time login or re-login after deletion)
@@ -322,7 +323,9 @@ class OneFamilyRepository(
             .snapshots()
             .map { snapshot ->
                 if (snapshot.exists()) {
-                    snapshot.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snapshot.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.also {
+                        LocalAccountDataStore.cacheRemoteHousehold(it, currentFirebaseUser?.uid)
+                    }
                 } else {
                     null
                 }
@@ -419,7 +422,9 @@ class OneFamilyRepository(
                 memberNames = mapOf(uid to cleanUserName),
                 memberEmails = mapOf(uid to cleanEmail),
                 monthlyBudgetLimit = monthlyBudgetLimit
-            )
+            ).also { created ->
+                LocalAccountDataStore.cacheRemoteHousehold(created, activeUid = uid)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -523,6 +528,16 @@ class OneFamilyRepository(
                 )
             ).await()
 
+            LocalAccountDataStore.cacheRemoteHousehold(
+                household = current.copy(
+                    memberUids = updatedMembers,
+                    memberNames = updatedNames,
+                    memberEmails = updatedEmails,
+                    invitedEmails = updatedInvites
+                ),
+                activeUid = uid
+            )
+
             householdId
         } catch (e: CancellationException) {
             throw e
@@ -576,6 +591,7 @@ class OneFamilyRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            LocalAccountDataStore.clearActiveHouseholdId(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -648,6 +664,7 @@ class OneFamilyRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            LocalAccountDataStore.leaveHousehold(uid, household.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -8107,6 +8109,84 @@ class ExampleRobolectricTest {
         LocalAccountSessionManager.setAppLockEnabled(app, false)
         shadowOf(keyguardManager).setIsDeviceSecure(false)
         LocalAccountSessionManager.signOut(app)
+    }
+
+    @Test
+    fun `test cached remote household routing and AddTransactionDialog Family default sync`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LocalAccountSessionManager.ensureInitialized(app)
+        LocalAccountDataStore.ensureInitialized(app)
+
+        val remoteUid = "remote_family_uid_${System.currentTimeMillis()}"
+        val remoteHid = "hh_remote_${System.currentTimeMillis()}"
+
+        // 1. Profile starts with no household -> cached lookup returns null
+        LocalAccountDataStore.cacheRemoteUserProfile(
+            UserProfile(
+                id = remoteUid,
+                uid = remoteUid,
+                email = "member@example.com",
+                displayName = "Member One",
+                activeHouseholdId = ""
+            )
+        )
+        assertNull(LocalAccountDataStore.getCachedHouseholdForUser(remoteUid))
+
+        // 2. Caching remote household updates activeHouseholdId and returns the household immediately
+        val remoteHousehold = Household(
+            id = remoteHid,
+            name = "Gupta Home",
+            ownerUid = remoteUid,
+            joinCode = "GUPTA1",
+            memberUids = listOf(remoteUid),
+            memberNames = mapOf(remoteUid to "Member One"),
+            memberEmails = mapOf(remoteUid to "member@example.com")
+        )
+        LocalAccountDataStore.cacheRemoteHousehold(remoteHousehold, activeUid = remoteUid)
+        val cached = LocalAccountDataStore.getCachedHouseholdForUser(remoteUid)
+        assertNotNull("Cached remote household must resolve for member UID", cached)
+        assertEquals(remoteHid, cached!!.id)
+        assertEquals("Gupta Home", cached.name)
+
+        // 3. Clearing/leaving household removes cached household resolution
+        LocalAccountDataStore.leaveHousehold(remoteUid, remoteHid)
+        assertNull(LocalAccountDataStore.getCachedHouseholdForUser(remoteUid))
+
+        // 4. AddTransactionDialog updates default scope to Family if household finishes loading after opening,
+        //    and respects manual override to Personal.
+        var hasHousehold by mutableStateOf(false)
+        var defaultShared by mutableStateOf(false)
+        var savedShared: Boolean? = null
+
+        composeTestRule.setContent {
+            OneFamilyTheme {
+                AddTransactionDialog(
+                    hasHousehold = hasHousehold,
+                    defaultShared = defaultShared,
+                    accounts = emptyList(),
+                    availableCategories = listOf("Groceries", "Food & Dining"),
+                    currencySymbol = "₹",
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _, _, _, _, isShared, _ ->
+                        savedShared = isShared
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Household arrives while dialog is open with Default Transactions to Family enabled
+        hasHousehold = true
+        defaultShared = true
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("transaction_scope_family_segment").assertIsSelected()
+
+        composeTestRule.onNodeWithTag("add_tx_title_input").performTextInput("Fresh Basket")
+        composeTestRule.onNodeWithTag("add_tx_amount_input").performTextInput("420")
+        composeTestRule.onNodeWithTag("save_transaction_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(true, savedShared)
     }
 }
 
