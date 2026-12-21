@@ -6346,7 +6346,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_category_page_title")
             .assertIsDisplayed()
-            .assertTextEquals("Appearance")
+            .assertTextEquals("Appearance & Layout")
         composeTestRule.onNodeWithTag("theme_and_wallpaper_card").assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithTag("settings_sms_sync_card").fetchSemanticsNodes().isEmpty())
 
@@ -6360,7 +6360,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_category_page_title")
             .assertIsDisplayed()
-            .assertTextEquals("Account")
+            .assertTextEquals("Account & Security")
         composeTestRule.onNodeWithTag("account_sharing_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("household_tab_list")
             .performScrollToNode(hasTestTag("sign_out_button"))
@@ -7647,7 +7647,7 @@ class ExampleRobolectricTest {
                             userProfile = UserProfile(uid = "u_ord", displayName = "Arindam", currencySymbol = "₹")
                         ),
                         currentUserName = "Arindam",
-                        initialCategory = com.example.ui.screens.SettingsCategory.ACCOUNT,
+                        initialCategory = com.example.ui.screens.SettingsCategory.APPEARANCE,
                         onCreateHousehold = { _, _ -> },
                         onJoinByCode = {},
                         onInviteByEmail = {},
@@ -8187,6 +8187,135 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("save_transaction_button").performClick()
         composeTestRule.waitForIdle()
         assertEquals(true, savedShared)
+    }
+
+    @Test
+    fun `test bill reminders section visibility toggle hides on Home and persists in backup`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LocalAccountSessionManager.ensureInitialized(context)
+        LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+
+        try {
+            var showBillers by mutableStateOf(true)
+            composeTestRule.setContent {
+                OneFamilyTheme {
+                    if (showBillers) {
+                        LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+                    } else {
+                        LocalAccountSessionManager.setShowBillRemindersSection(context, false)
+                    }
+                    HomeTabScreen(
+                        uiState = OneFamilyDashboardUiState(isLoading = false),
+                        onScopeSelected = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("home_tab_list")
+                .performScrollToNode(hasTestTag("home_bill_reminders_card"))
+            composeTestRule.onNodeWithTag("home_bill_reminders_card").assertIsDisplayed()
+
+            showBillers = false
+            composeTestRule.waitForIdle()
+            assertTrue(composeTestRule.onAllNodesWithTag("home_bill_reminders_card").fetchSemanticsNodes().isEmpty())
+
+            // Verify backup round-trip preserves hidden state
+            val payload = com.example.data.export.SettingsAndRulesBackupManager.captureCurrentBackup(
+                context = context,
+                preferredCurrency = "₹",
+                smsSyncPeriodOption = com.example.ui.viewmodel.SmsSyncPeriodOption.ALL_TIME,
+                smsSyncCustomRange = null
+            )
+            assertFalse(payload.showBillRemindersSection)
+            val json = com.example.data.export.SettingsAndRulesBackupManager.encodeToJson(payload)
+            val decoded = com.example.data.export.SettingsAndRulesBackupManager.decodeFromJson(json).getOrThrow()
+            assertFalse(decoded.showBillRemindersSection)
+
+            LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+            com.example.data.export.SettingsAndRulesBackupManager.applyBackupToDevice(
+                context = context,
+                payload = decoded,
+                mode = com.example.data.export.RulesImportMode.MERGE
+            )
+            assertFalse(LocalAccountSessionManager.showBillRemindersSection.value)
+        } finally {
+            LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+        }
+    }
+
+    @Test
+    fun `test reorganized settings categories place cards in their proper sections without duplicates`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LocalAccountSessionManager.ensureInitialized(context)
+        LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+
+        try {
+            composeTestRule.setContent {
+                OneFamilyTheme {
+                    HouseholdTabScreen(
+                        uiState = OneFamilyDashboardUiState(isLoading = false),
+                        currentUserId = "test_uid",
+                        currentUserName = "Test User",
+                        currentUserEmail = "test@example.com",
+                        onUpdateUserName = {},
+                        onUpdatePreferredCurrency = {},
+                        onCreateHousehold = { _, _ -> },
+                        onJoinByCode = {},
+                        onInviteByEmail = {},
+                        onAcceptEmailInvite = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // 1. Account & Security keeps App Lock, without Account Section Order or Self-Host Firebase
+            composeTestRule.onNodeWithTag("settings_category_row_account").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("household_tab_list")
+                .performScrollToNode(hasTestTag("app_lock_settings_card"))
+            composeTestRule.onNodeWithTag("app_lock_settings_card").assertIsDisplayed()
+            assertTrue(composeTestRule.onAllNodesWithTag("settings_account_section_order_card").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeTestRule.onAllNodesWithTag("settings_self_host_firebase_card").fetchSemanticsNodes().isEmpty())
+            composeTestRule.onNodeWithTag("settings_category_back_button").performClick()
+            composeTestRule.waitForIdle()
+
+            // 2. Appearance & Layout holds Show Billers toggle and Account Section Order
+            composeTestRule.onNodeWithTag("settings_category_row_appearance").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("household_tab_list")
+                .performScrollToNode(hasTestTag("home_bill_reminders_visibility_card"))
+            composeTestRule.onNodeWithTag("home_bill_reminders_visibility_switch").performClick()
+            composeTestRule.waitForIdle()
+            assertFalse(LocalAccountSessionManager.showBillRemindersSection.value)
+            composeTestRule.onNodeWithTag("household_tab_list")
+                .performScrollToNode(hasTestTag("settings_account_section_order_card"))
+            composeTestRule.onNodeWithTag("settings_account_section_order_card").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("settings_category_back_button").performClick()
+            composeTestRule.waitForIdle()
+
+            // 3. SMS Sync no longer duplicates the Family routing switch and shows pointer note instead
+            composeTestRule.onNodeWithTag("settings_category_list")
+                .performScrollToNode(hasTestTag("settings_category_row_sms_sync"))
+            composeTestRule.onNodeWithTag("settings_category_row_sms_sync").performClick()
+            composeTestRule.waitForIdle()
+            assertTrue(composeTestRule.onAllNodesWithTag("sms_sync_default_family_switch").fetchSemanticsNodes().isEmpty())
+            composeTestRule.onNodeWithTag("household_tab_list")
+                .performScrollToNode(hasTestTag("sms_sync_family_routing_note"))
+            composeTestRule.onNodeWithTag("sms_sync_family_routing_note").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("settings_category_back_button").performClick()
+            composeTestRule.waitForIdle()
+
+            // 4. Advanced holds Self-Host Firebase Backend alongside Credit Card Spend Targets
+            composeTestRule.onNodeWithTag("settings_category_list")
+                .performScrollToNode(hasTestTag("settings_category_row_advanced"))
+            composeTestRule.onNodeWithTag("settings_category_row_advanced").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("household_tab_list")
+                .performScrollToNode(hasTestTag("settings_self_host_firebase_card"))
+            composeTestRule.onNodeWithTag("settings_self_host_firebase_card").assertIsDisplayed()
+        } finally {
+            LocalAccountSessionManager.setShowBillRemindersSection(context, true)
+        }
     }
 }
 

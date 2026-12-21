@@ -77,6 +77,7 @@ object LocalAccountSessionManager {
     private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_version_tag"
     private const val KEY_LAST_UPDATE_CHECK_MILLIS = "last_update_check_millis"
     private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
+    private const val KEY_SHOW_BILL_REMINDERS_SECTION = "show_bill_reminders_section"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -205,6 +206,9 @@ object LocalAccountSessionManager {
     private val _appLockEnabled = MutableStateFlow(false)
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
 
+    private val _showBillRemindersSection = MutableStateFlow(true)
+    val showBillRemindersSection: StateFlow<Boolean> = _showBillRemindersSection.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
 
@@ -243,6 +247,7 @@ object LocalAccountSessionManager {
             _customCategoryEmojis.value = decodeCustomCategoryEmojis(prefs.getString(KEY_CUSTOM_CATEGORY_EMOJIS, null))
             _amoledDarkEnabled.value = prefs.getBoolean(KEY_AMOLED_DARK_ENABLED, false)
             _hapticFeedbackEnabled.value = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+            _showBillRemindersSection.value = prefs.getBoolean(KEY_SHOW_BILL_REMINDERS_SECTION, true)
             _hiddenVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_HIDDEN_VIRTUAL_ACCOUNTS, null))
             _untrackedVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_UNTRACKED_VIRTUAL_ACCOUNTS, null))
             _billReminders.value = decodeBillReminders(prefs.getString(KEY_BILL_REMINDERS, null))
@@ -1000,6 +1005,12 @@ object LocalAccountSessionManager {
         ensureInitialized(context)
         _appLockEnabled.value = enabled
         prefs(context).edit().putBoolean(KEY_APP_LOCK_ENABLED, enabled).apply()
+    }
+
+    fun setShowBillRemindersSection(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _showBillRemindersSection.value = enabled
+        prefs(context).edit().putBoolean(KEY_SHOW_BILL_REMINDERS_SECTION, enabled).apply()
     }
 
     fun setGithubReleaseRepo(context: Context, repoInput: String): String {

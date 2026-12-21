@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,6 +26,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +84,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -1484,6 +1488,36 @@ fun OneFamilyMainShell(
             }
         }
     }
+
+        var hasRenderedLoadedFrame by remember(currentUserId, backendGeneration) {
+            mutableStateOf(false)
+        }
+        LaunchedEffect(uiState.isLoading) {
+            if (!uiState.isLoading && !hasRenderedLoadedFrame) {
+                withFrameNanos { }
+                hasRenderedLoadedFrame = true
+            }
+        }
+        val showDataLoadingOverlay = !showSmsSyncScreen && (!hasRenderedLoadedFrame || uiState.isLoading)
+        AnimatedVisibility(
+            visible = showDataLoadingOverlay,
+            enter = EnterTransition.None,
+            exit = fadeOut(animationSpec = tween(durationMillis = 220))
+        ) {
+            AppDecoratedBackground(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                AppStartupLoadingScreen(
+                    message = "Loading your accounts & transactions..."
+                )
+            }
+        }
 
         AnimatedVisibility(
             visible = isAppLockActive,

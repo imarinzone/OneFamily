@@ -77,6 +77,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -989,8 +990,36 @@ class OneFamilyViewModel(
         return fromRepo ?: LocalAccountDataStore.getExpenseByIdOnce(target)
     }
 
+    private data class InitialLoadFlags(
+        val profileLoaded: Boolean = false,
+        val householdLoadedForId: String? = null,
+        val personalExpensesLoaded: Boolean = false,
+        val personalBudgetsLoaded: Boolean = false,
+        val accountsLoaded: Boolean = false,
+        val sharedExpensesLoadedForId: String? = null,
+        val sharedBudgetsLoadedForId: String? = null,
+        val timedOut: Boolean = false
+    )
+
+    private val _initialLoadFlags = MutableStateFlow(InitialLoadFlags())
+    private val initialLoadLock = Any()
+
+    private fun markInitialLoad(transform: InitialLoadFlags.() -> InitialLoadFlags) {
+        synchronized(initialLoadLock) {
+            val updated = _initialLoadFlags.value.transform()
+            if (updated != _initialLoadFlags.value) {
+                _initialLoadFlags.value = updated
+            }
+        }
+    }
+
     private val userProfileFlow = repository.observeUserProfile(currentUserId)
-        .catch { e -> handleStreamError(e); emit(null) }
+        .onEach { markInitialLoad { copy(profileLoaded = true) } }
+        .catch { e ->
+            handleStreamError(e)
+            markInitialLoad { copy(profileLoaded = true) }
+            emit(null)
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val activeHouseholdIdFlow = userProfileFlow
@@ -1012,6 +1041,12 @@ class OneFamilyViewModel(
                     } else {
                         hh
                     }
+                }.onEach {
+                    markInitialLoad { copy(householdLoadedForId = hid) }
+                }.catch { e ->
+                    handleStreamError(e)
+                    markInitialLoad { copy(householdLoadedForId = hid) }
+                    emit(null)
                 }
             }
         }
@@ -1030,7 +1065,12 @@ class OneFamilyViewModel(
     }
 
     private val personalExpensesFlow = repository.observePersonalExpenses(currentUserId)
-        .catch { e -> handleStreamError(e); emit(emptyList()) }
+        .onEach { markInitialLoad { copy(personalExpensesLoaded = true) } }
+        .catch { e ->
+            handleStreamError(e)
+            markInitialLoad { copy(personalExpensesLoaded = true) }
+            emit(emptyList())
+        }
 
     private val sharedExpensesFlow = verifiedHouseholdIdFlow
         .flatMapLatest { hid ->
@@ -1038,12 +1078,23 @@ class OneFamilyViewModel(
                 flowOf(emptyList())
             } else {
                 repository.observeSharedExpenses(hid, currentUserId)
+                    .onEach { markInitialLoad { copy(sharedExpensesLoadedForId = hid) } }
+                    .catch { e ->
+                        handleStreamError(e)
+                        markInitialLoad { copy(sharedExpensesLoadedForId = hid) }
+                        emit(emptyList())
+                    }
             }
         }
         .catch { e -> handleStreamError(e); emit(emptyList()) }
 
     private val personalBudgetsFlow = repository.observePersonalCategoryBudgets(currentUserId)
-        .catch { e -> handleStreamError(e); emit(emptyList()) }
+        .onEach { markInitialLoad { copy(personalBudgetsLoaded = true) } }
+        .catch { e ->
+            handleStreamError(e)
+            markInitialLoad { copy(personalBudgetsLoaded = true) }
+            emit(emptyList())
+        }
 
     private val sharedBudgetsFlow = verifiedHouseholdIdFlow
         .flatMapLatest { hid ->
@@ -1051,12 +1102,23 @@ class OneFamilyViewModel(
                 flowOf(emptyList())
             } else {
                 repository.observeSharedCategoryBudgets(hid, currentUserId)
+                    .onEach { markInitialLoad { copy(sharedBudgetsLoadedForId = hid) } }
+                    .catch { e ->
+                        handleStreamError(e)
+                        markInitialLoad { copy(sharedBudgetsLoadedForId = hid) }
+                        emit(emptyList())
+                    }
             }
         }
         .catch { e -> handleStreamError(e); emit(emptyList()) }
 
     private val accountsFlow = repository.observeAccounts(currentUserId)
-        .catch { e -> handleStreamError(e); emit(emptyList()) }
+        .onEach { markInitialLoad { copy(accountsLoaded = true) } }
+        .catch { e ->
+            handleStreamError(e)
+            markInitialLoad { copy(accountsLoaded = true) }
+            emit(emptyList())
+        }
 
     private data class CoreDataBundle(
         val profile: UserProfile?,
@@ -1412,8 +1474,9 @@ class OneFamilyViewModel(
     val uiState: StateFlow<OneFamilyDashboardUiState> = combine(
         coreDataFlow,
         filterStateFlow,
-        autoLearningStateFlow
-    ) { core, filter, (learnedRules, learningSettings, ccRules, defaultToFamily, accountSectionOrder) ->
+        autoLearningStateFlow,
+        _initialLoadFlags
+    ) { core, filter, (learnedRules, learningSettings, ccRules, defaultToFamily, accountSectionOrder), loadFlags ->
         val householdEnabled = filter.householdFeatureEnabled
         val effectiveScope = if (!householdEnabled) BudgetScope.PERSONAL_ONLY else filter.scope
 
@@ -1812,8 +1875,26 @@ class OneFamilyViewModel(
             emptyList()
         }
 
+        val activeHid = core.profile?.activeHouseholdId.orEmpty()
+        val isHouseholdResolved = loadFlags.profileLoaded && (
+            activeHid.isBlank() || loadFlags.householdLoadedForId == activeHid
+            )
+        val expectedHid = core.household?.id.orEmpty()
+        val isSharedDataReady = expectedHid.isBlank() || (
+            loadFlags.sharedExpensesLoadedForId == expectedHid &&
+                loadFlags.sharedBudgetsLoadedForId == expectedHid
+            )
+        val isInitialDataReady = loadFlags.timedOut || (
+            loadFlags.profileLoaded &&
+                loadFlags.personalExpensesLoaded &&
+                loadFlags.personalBudgetsLoaded &&
+                loadFlags.accountsLoaded &&
+                isHouseholdResolved &&
+                isSharedDataReady
+            )
+
         OneFamilyDashboardUiState(
-            isLoading = false,
+            isLoading = !isInitialDataReady,
             currentUserId = currentUserId,
             userProfile = core.profile,
             household = if (householdEnabled) core.household else null,
@@ -1876,6 +1957,10 @@ class OneFamilyViewModel(
         )
 
     init {
+        viewModelScope.launch {
+            delay(6_000L)
+            markInitialLoad { copy(timedOut = true) }
+        }
         viewModelScope.launch {
             repository.ensureUserProfile(
                 displayName = currentUserName,

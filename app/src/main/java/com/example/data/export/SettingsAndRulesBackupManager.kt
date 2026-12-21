@@ -46,6 +46,7 @@ data class SettingsAndRulesBackupPayload(
     val customPrimaryColorArgb: Long = 0xFF65A30DL,
     val amoledDarkEnabled: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
+    val showBillRemindersSection: Boolean = true,
     val wallpaperSettings: WallpaperSettings = WallpaperSettings(),
     // General & Household & SMS Sync
     val preferredCurrency: String = "₹",
@@ -115,6 +116,7 @@ object SettingsAndRulesBackupManager {
             customPrimaryColorArgb = LocalAccountSessionManager.customPrimaryColorArgb.value,
             amoledDarkEnabled = LocalAccountSessionManager.amoledDarkEnabled.value,
             hapticFeedbackEnabled = LocalAccountSessionManager.hapticFeedbackEnabled.value,
+            showBillRemindersSection = LocalAccountSessionManager.showBillRemindersSection.value,
             wallpaperSettings = LocalAccountSessionManager.wallpaperSettings.value,
             preferredCurrency = preferredCurrency.trim().ifBlank { "₹" },
             householdFeatureEnabled = LocalAccountSessionManager.householdFeatureEnabled.value,
@@ -152,6 +154,7 @@ object SettingsAndRulesBackupManager {
                 put("customPrimaryColorArgb", payload.customPrimaryColorArgb)
                 put("amoledDarkEnabled", payload.amoledDarkEnabled)
                 put("hapticFeedbackEnabled", payload.hapticFeedbackEnabled)
+                put("showBillRemindersSection", payload.showBillRemindersSection)
                 put(
                     "wallpaper",
                     JSONObject().apply {
@@ -480,6 +483,7 @@ object SettingsAndRulesBackupManager {
             customPrimaryColorArgb = appObj.optLong("customPrimaryColorArgb", 0xFF65A30DL),
             amoledDarkEnabled = appObj.optBoolean("amoledDarkEnabled", false),
             hapticFeedbackEnabled = appObj.optBoolean("hapticFeedbackEnabled", true),
+            showBillRemindersSection = appObj.optBoolean("showBillRemindersSection", true),
             wallpaperSettings = wallpaper,
             preferredCurrency = genObj.optString("preferredCurrency", "₹").trim().take(6).ifBlank { "₹" },
             householdFeatureEnabled = genObj.optBoolean("householdFeatureEnabled", false),
@@ -539,6 +543,7 @@ object SettingsAndRulesBackupManager {
         }
         LocalAccountSessionManager.setAmoledDarkEnabled(context, payload.amoledDarkEnabled)
         LocalAccountSessionManager.setHapticFeedbackEnabled(context, payload.hapticFeedbackEnabled)
+        LocalAccountSessionManager.setShowBillRemindersSection(context, payload.showBillRemindersSection)
         LocalAccountSessionManager.setWallpaperSettings(context, payload.wallpaperSettings)
 
         // 2. Household toggle, section order, Notifications & Advanced

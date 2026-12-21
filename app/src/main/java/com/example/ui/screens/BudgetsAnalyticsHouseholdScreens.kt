@@ -847,6 +847,7 @@ fun HomeTabScreen(
     val customEmojis = rememberCustomCategoryEmojis()
 
     val savedBillReminders by LocalAccountSessionManager.billReminders.collectAsStateWithLifecycle()
+    val showBillRemindersSection by LocalAccountSessionManager.showBillRemindersSection.collectAsStateWithLifecycle()
     var showAddBillReminderDialog by rememberSaveable { mutableStateOf(false) }
     var editingBudgetForCategory by remember { mutableStateOf<Pair<String, Double>?>(null) }
 
@@ -1076,37 +1077,39 @@ fun HomeTabScreen(
         }
 
         // 6. Clean Bill Reminders Section (with transaction matching & Paid Bills section)
-        item(key = "home_bill_reminders_section") {
-            BillRemindersHomeCard(
-                creditCardReminders = creditCardReminders,
-                savedBillReminders = savedBillReminders,
-                allScopedExpenses = uiState.allScopedExpenses,
-                currency = currency,
-                onAccountClick = onAccountClick,
-                onOpenAllTransactionsPage = onOpenAllTransactionsPage,
-                onAddBillClick = { showAddBillReminderDialog = true },
-                onLinkTransactionAndMarkPaid = { reminder, tx, cycleKey ->
-                    LocalAccountSessionManager.linkTransactionAndMarkBillPaid(
-                        context = context,
-                        reminder = reminder,
-                        transaction = tx,
-                        cycleKey = cycleKey
-                    )
-                },
-                onMarkBillPaidWithoutTransaction = { reminder, cycleKey ->
-                    LocalAccountSessionManager.markBillPaidWithoutTransaction(
-                        context = context,
-                        reminder = reminder,
-                        cycleKey = cycleKey
-                    )
-                },
-                onMarkBillUnpaid = { reminderId ->
-                    LocalAccountSessionManager.markBillUnpaid(context, reminderId)
-                },
-                onDeleteBillReminder = { reminderId ->
-                    LocalAccountSessionManager.deleteBillReminder(context, reminderId)
-                }
-            )
+        if (showBillRemindersSection) {
+            item(key = "home_bill_reminders_section") {
+                BillRemindersHomeCard(
+                    creditCardReminders = creditCardReminders,
+                    savedBillReminders = savedBillReminders,
+                    allScopedExpenses = uiState.allScopedExpenses,
+                    currency = currency,
+                    onAccountClick = onAccountClick,
+                    onOpenAllTransactionsPage = onOpenAllTransactionsPage,
+                    onAddBillClick = { showAddBillReminderDialog = true },
+                    onLinkTransactionAndMarkPaid = { reminder, tx, cycleKey ->
+                        LocalAccountSessionManager.linkTransactionAndMarkBillPaid(
+                            context = context,
+                            reminder = reminder,
+                            transaction = tx,
+                            cycleKey = cycleKey
+                        )
+                    },
+                    onMarkBillPaidWithoutTransaction = { reminder, cycleKey ->
+                        LocalAccountSessionManager.markBillPaidWithoutTransaction(
+                            context = context,
+                            reminder = reminder,
+                            cycleKey = cycleKey
+                        )
+                    },
+                    onMarkBillUnpaid = { reminderId ->
+                        LocalAccountSessionManager.markBillUnpaid(context, reminderId)
+                    },
+                    onDeleteBillReminder = { reminderId ->
+                        LocalAccountSessionManager.deleteBillReminder(context, reminderId)
+                    }
+                )
+            }
         }
 
         // 7. Clean Active Limits Section
@@ -2878,7 +2881,6 @@ fun HouseholdTabScreen(
                 displayName = displayName,
                 currentUserEmail = currentUserEmail,
                 onUpdateUserName = onUpdateUserName,
-                onOpenSelfHostSetupClick = onOpenSelfHostSetupClick,
                 onSignOutClick = onSignOutClick,
                 isDeletingAccount = isDeletingAccount,
                 onRequestDeleteAccount = { showDeleteAccountConfirmDialog = true },
@@ -2965,6 +2967,7 @@ fun HouseholdTabScreen(
                 accountSummaries = uiState.accountSummaries,
                 currency = currency,
                 creditCardSpendRules = uiState.creditCardSpendRules,
+                onOpenSelfHostSetupClick = onOpenSelfHostSetupClick,
                 onBackClick = { selectedCategory = null }
             )
 

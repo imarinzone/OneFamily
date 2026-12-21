@@ -180,8 +180,8 @@ enum class SettingsCategory(
     val title: String,
     val icon: ImageVector
 ) {
-    ACCOUNT("Account", Icons.Outlined.AccountCircle),
-    APPEARANCE("Appearance", Icons.Outlined.Palette),
+    ACCOUNT("Account & Security", Icons.Outlined.AccountCircle),
+    APPEARANCE("Appearance & Layout", Icons.Outlined.Palette),
     FAMILY("Family Household", Icons.Outlined.Groups),
     NOTIFICATIONS("Notifications", Icons.Outlined.Notifications),
     SMS_SYNC("SMS Sync", Icons.Default.Sync),
@@ -217,6 +217,7 @@ internal fun SettingsCategoryListPage(
     val performHaptic = rememberAppHapticPerformer()
     val categories = SettingsCategory.entries
     val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
+    val showBillRemindersSection by LocalAccountSessionManager.showBillRemindersSection.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier
@@ -268,16 +269,18 @@ internal fun SettingsCategoryListPage(
                     if (currentUserEmail.isNotBlank()) {
                         append("$displayName · $currentUserEmail")
                     } else {
-                        append("Profile, account order, sign out & data")
+                        append("Profile, App Lock, sign out & delete")
                     }
                     if (appLockEnabled) {
                         append(" · App Lock on")
                     }
                 }
-                SettingsCategory.APPEARANCE -> if (isDarkActive) {
-                    "Dark theme, colors, and wallpaper"
-                } else {
-                    "Light theme, colors, and wallpaper"
+                SettingsCategory.APPEARANCE -> buildString {
+                    append(if (isDarkActive) "Dark theme" else "Light theme")
+                    append(", wallpaper, billers & account order")
+                    if (!showBillRemindersSection) {
+                        append(" · Billers hidden")
+                    }
                 }
                 SettingsCategory.FAMILY -> {
                     val displayHouseholdName = activeHouseholdName?.takeIf { it.isNotBlank() }
@@ -289,7 +292,7 @@ internal fun SettingsCategoryListPage(
                             "$displayHouseholdName · New transactions default to Personal"
                         }
                     } else {
-                        "Shared family ledger, invites, and budgets"
+                        "Shared family ledger, invites, and defaults"
                     }
                 }
                 SettingsCategory.NOTIFICATIONS -> "Alerts, summary timings, and limit threshold"
@@ -308,9 +311,9 @@ internal fun SettingsCategoryListPage(
                 }
                 SettingsCategory.CURRENCY_DATA -> "Preferred currency ($currency), full data & raw SMS export"
                 SettingsCategory.ADVANCED -> if (expertModeEnabled) {
-                    "Card targets, custom limits & diagnostics enabled"
+                    "Card targets, self-hosted backend & diagnostics on"
                 } else {
-                    "Card spend targets, custom limits & diagnostics"
+                    "Card spend targets, self-hosted backend & diagnostics"
                 }
                 SettingsCategory.APP_UPDATES -> {
                     val release = appUpdateState.latestRelease
@@ -473,7 +476,6 @@ internal fun AccountSettingsPage(
     displayName: String,
     currentUserEmail: String,
     onUpdateUserName: (String) -> Unit,
-    onOpenSelfHostSetupClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
     isDeletingAccount: Boolean,
     onRequestDeleteAccount: () -> Unit,
@@ -482,7 +484,6 @@ internal fun AccountSettingsPage(
     val dimens = LocalAppDimens.current
     val context = LocalContext.current
     val performHaptic = rememberAppHapticPerformer()
-    val backendState by com.example.data.selfhost.SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
     val appLockEnabled by LocalAccountSessionManager.appLockEnabled.collectAsStateWithLifecycle()
     val isDeviceSecure = remember(context) { com.example.ui.auth.AppLockHelper.isDeviceSecure(context) }
     var appLockUnavailableHint by remember { mutableStateOf<String?>(null) }
@@ -661,78 +662,6 @@ internal fun AccountSettingsPage(
                                 modifier = Modifier.testTag("app_lock_unavailable_hint")
                             )
                         }
-                    }
-                }
-            }
-
-            // Account Section Display Order Card
-            item {
-                AccountSectionOrderCard(
-                    modifier = Modifier.padding(horizontal = dimens.horizontalPadding)
-                )
-            }
-
-            // Self-Host Firebase Backend Card
-            item {
-                val modeTitle = when (backendState.mode) {
-                    com.example.data.selfhost.FirebaseBackendMode.IN_APP_CUSTOM -> "In-App Self-Hosted Firebase"
-                    com.example.data.selfhost.FirebaseBackendMode.BUILD_TIME_CUSTOM -> "Self-Hosted Build Firebase"
-                    com.example.data.selfhost.FirebaseBackendMode.DEFAULT_BUNDLED -> "Default Cloud Firebase"
-                }
-                Card(
-                    onClick = {
-                        performHaptic()
-                        onOpenSelfHostSetupClick()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = dimens.horizontalPadding)
-                        .testTag("settings_self_host_firebase_card"),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (backendState.isSelfHosted) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        }
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(dimens.cardPadding),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SquircleIconBadge(
-                            icon = Icons.Default.Shield,
-                            tint = MaterialTheme.colorScheme.primary,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentDescription = "Self-Host Firebase"
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Self-Host Firebase Backend",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "$modeTitle · ${backendState.projectId.ifBlank { "default" }} (${backendState.firestoreDatabaseId.ifBlank { "db" }})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Configure Self-Hosting",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -1265,6 +1194,87 @@ internal fun AppearanceSettingsPage(
                         )
                     }
                 }
+            }
+
+            // Layout Section Header
+            item {
+                Text(
+                    text = "HOME & ACCOUNTS LAYOUT",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .padding(top = 18.dp, bottom = 6.dp)
+                )
+            }
+
+            // Bill Reminders / Billers Visibility Toggle Card
+            item {
+                val showBillRemindersSection by LocalAccountSessionManager.showBillRemindersSection.collectAsStateWithLifecycle()
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .padding(bottom = 12.dp)
+                        .testTag("home_bill_reminders_visibility_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            SquircleIconBadge(
+                                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                tint = MaterialTheme.colorScheme.primary,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentDescription = "Show Billers Section"
+                            )
+                            Column {
+                                Text(
+                                    text = "Show Billers on Home",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (showBillRemindersSection) {
+                                        "Upcoming bills & card due dates are shown on Home"
+                                    } else {
+                                        "Bill reminders section is hidden from Home"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        M3CheckmarkSwitch(
+                            checked = showBillRemindersSection,
+                            onCheckedChange = { enabled ->
+                                performHaptic()
+                                LocalAccountSessionManager.setShowBillRemindersSection(context, enabled)
+                            },
+                            modifier = Modifier.testTag("home_bill_reminders_visibility_switch")
+                        )
+                    }
+                }
+            }
+
+            // Account Section Display Order Card (Moved here from Account)
+            item {
+                AccountSectionOrderCard(
+                    modifier = Modifier.padding(horizontal = dimens.horizontalPadding)
+                )
             }
         }
     }
@@ -2782,23 +2792,42 @@ internal fun SmsSyncSettingsPage(
             }
 
             item {
-                MasterFeatureToggleBanner(
-                    title = "Default Synced Transactions to Family",
-                    subtitle = if (!joinedHouseholdName.isNullOrBlank()) {
-                        "Auto-route synced & incoming SMS to '$joinedHouseholdName' instead of Personal"
-                    } else {
-                        "Auto-route synced & incoming SMS to Family whenever a household is added"
-                    },
-                    checked = defaultTransactionsToFamily,
-                    onCheckedChange = { enabled ->
-                        LocalAccountSessionManager.setDefaultTransactionsToFamily(context, enabled)
-                    },
-                    leadingIcon = Icons.Default.Groups,
-                    switchTestTag = "sms_sync_default_family_switch",
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding)
-                        .testTag("sms_sync_default_family_card")
-                )
+                        .testTag("sms_sync_family_routing_note")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Groups,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (!joinedHouseholdName.isNullOrBlank()) {
+                                if (defaultTransactionsToFamily) {
+                                    "Synced SMS default to '$joinedHouseholdName'. Change this in Family Household."
+                                } else {
+                                    "Synced SMS default to Personal. Change this in Family Household."
+                                }
+                            } else {
+                                "Manage default Personal vs. Family routing in Family Household settings."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             item {
@@ -3343,10 +3372,13 @@ internal fun AdvancedSettingsPage(
     @Suppress("UNUSED_PARAMETER") accountSummaries: List<AccountSpendSummary> = emptyList(),
     @Suppress("UNUSED_PARAMETER") currency: String = "₹",
     creditCardSpendRules: List<CreditCardSpendRule> = emptyList(),
+    onOpenSelfHostSetupClick: () -> Unit = {},
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
     val context = LocalContext.current
+    val performHaptic = rememberAppHapticPerformer()
+    val backendState by com.example.data.selfhost.SelfHostFirebaseProvider.backendState.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsCategoryDetailHeader(title = SettingsCategory.ADVANCED.title, onBackClick = onBackClick)
@@ -3514,6 +3546,70 @@ internal fun AdvancedSettingsPage(
                                 }
                             }
                         }
+                    }
+                }
+            }
+            // Self-Host Firebase Backend Card (Moved here from Account)
+            item {
+                val modeTitle = when (backendState.mode) {
+                    com.example.data.selfhost.FirebaseBackendMode.IN_APP_CUSTOM -> "In-App Self-Hosted Firebase"
+                    com.example.data.selfhost.FirebaseBackendMode.BUILD_TIME_CUSTOM -> "Self-Hosted Build Firebase"
+                    com.example.data.selfhost.FirebaseBackendMode.DEFAULT_BUNDLED -> "Default Cloud Firebase"
+                }
+                Card(
+                    onClick = {
+                        performHaptic()
+                        onOpenSelfHostSetupClick()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding)
+                        .testTag("settings_self_host_firebase_card"),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (backendState.isSelfHosted) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SquircleIconBadge(
+                            icon = Icons.Default.Shield,
+                            tint = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentDescription = "Self-Host Firebase"
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Self-Host Firebase Backend",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$modeTitle · ${backendState.projectId.ifBlank { "default" }} (${backendState.firestoreDatabaseId.ifBlank { "db" }})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Configure Self-Hosting",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
