@@ -44,6 +44,8 @@ abstract class BankParser {
             type
         }
 
+        val detectedCurrency = extractCurrency(smsBody)
+
         return ParsedTransaction(
             amount = amount,
             type = finalType,
@@ -56,7 +58,8 @@ abstract class BankParser {
             sender = sender,
             timestamp = timestamp,
             bankName = bankName,
-            isFromCard = isCard
+            isFromCard = isCard,
+            currency = detectedCurrency
         )
     }
 
@@ -106,7 +109,12 @@ abstract class BankParser {
         )
     }
 
+    protected open fun extractCurrency(message: String): String {
+        return CompiledPatterns.extractAmountAndCurrency(message)?.second ?: "INR"
+    }
+
     protected open fun extractAmount(message: String): BigDecimal? {
+        CompiledPatterns.extractAmountAndCurrency(message)?.first?.let { return it }
         // Strip balance/limit clauses first so "Avl Bal Rs 50,000" is never picked ahead of the transaction amount
         val withoutBalanceClauses = message.replace(
             Regex(

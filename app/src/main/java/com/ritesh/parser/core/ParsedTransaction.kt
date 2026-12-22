@@ -63,15 +63,93 @@ object CompiledPatterns {
     val DLT_SUFFIX_REGEX = Regex("[-_][A-Z]$", RegexOption.IGNORE_CASE)
 
     val AMOUNT_PATTERNS = listOf(
-        // Currency before amount: Rs. 1,234.50, INR 500, Rs: 250, ₹1,200, Rs-500
-        Regex("""(?:Rs\.?|INR\.?|₹|\$|USD|EUR|GBP)[\s:\-]*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE),
-        // Amount before currency: 1,234.50 INR, 500 Rs
-        Regex("""([0-9,]+(?:\.[0-9]{1,2})?)\s*(?:Rs\.?|INR\.?|₹)""", RegexOption.IGNORE_CASE),
+        // Currency before amount: Rs. 1,234.50, INR 500, Rs: 250, ₹1,200, Rs-500, US$ 25, S$ 20, USD 19.99, EUR 45, GBP 12, AED 150, €20, £15, ¥1500
+        Regex("""(?:Rs\.?|INR\.?|₹|US\$|S\$|A\$|C\$|HK\$|NZ\$|\$|€|£|¥|₱|₩|₫|฿|₺|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)[\s:\-]*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE),
+        // Amount before currency: 1,234.50 INR, 500 Rs, 25.00 USD, 19.99 EUR
+        Regex("""([0-9,]+(?:\.[0-9]{1,2})?)\s*(?:Rs\.?|INR\.?|₹|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)""", RegexOption.IGNORE_CASE),
         // Verb + optional preposition + optional currency + amount: "debited by 500.00", "debited with 1200", "debited for 350", "credited by 1000"
-        Regex("""(?:debited|credited|deducted|spent|paid|received|withdrawn|sent|transferred|charged|billed|txn\s+of|amt\s+of|amount\s+of|purchase\s+of)\s*(?:by|for|with|of|is|to|from|:)?\s*(?:Rs\.?|INR\.?|₹|\$)?[\s:\-]*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE),
+        Regex("""(?:debited|credited|deducted|spent|paid|received|withdrawn|sent|transferred|charged|billed|txn\s+of|amt\s+of|amount\s+of|purchase\s+of)\s*(?:by|for|with|of|is|to|from|:)?\s*(?:Rs\.?|INR\.?|₹|US\$|S\$|A\$|C\$|HK\$|NZ\$|\$|€|£|¥|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)?[\s:\-]*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE),
         // "for/of Rs 500" or "Amt 500.00"
-        Regex("""\b(?:amt|amount|sum|total|value)[\s:\-of]*(?:Rs\.?|INR\.?|₹)?\s*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE)
+        Regex("""\b(?:amt|amount|sum|total|value)[\s:\-of]*(?:Rs\.?|INR\.?|₹|US\$|S\$|A\$|C\$|HK\$|NZ\$|\$|€|£|¥|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)?\s*([0-9,]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE)
     )
+
+    private val CURRENCY_BEFORE_AMOUNT_REGEX = Regex(
+        """(Rs\.?|INR\.?|₹|US\$|S\$|A\$|C\$|HK\$|NZ\$|\$|€|£|¥|₱|₩|₫|฿|₺|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)[\s:\-]*([0-9,]+(?:\.[0-9]{1,2})?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CURRENCY_AFTER_AMOUNT_REGEX = Regex(
+        """([0-9,]+(?:\.[0-9]{1,2})?)\s*(Rs\.?|INR\.?|₹|\b(?:USD|EUR|GBP|AED|DHS|SGD|AUD|CAD|HKD|NZD|JPY|CNY|RMB|KRW|CHF|THB|MYR|SAR|QAR|KWD|OMR|BHD|IDR|PHP|VND|ZAR|SEK|NOK|DKK|PLN|MXN|BRL|TRY|LKR|NPR|BDT|PKR)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun resolveCurrencyCode(rawToken: String?): String {
+        val clean = rawToken.orEmpty().trim().uppercase(java.util.Locale.US).trimEnd('.')
+        return when (clean) {
+            "", "RS", "INR", "₹" -> "INR"
+            "$", "US$", "USD" -> "USD"
+            "€", "EUR" -> "EUR"
+            "£", "GBP" -> "GBP"
+            "AED", "DHS" -> "AED"
+            "S$", "SGD" -> "SGD"
+            "A$", "AUD" -> "AUD"
+            "C$", "CAD" -> "CAD"
+            "HK$", "HKD" -> "HKD"
+            "NZ$", "NZD" -> "NZD"
+            "¥", "JPY" -> "JPY"
+            "CNY", "RMB" -> "CNY"
+            "₩", "KRW" -> "KRW"
+            "₱", "PHP" -> "PHP"
+            "₫", "VND" -> "VND"
+            "฿", "THB" -> "THB"
+            "₺", "TRY" -> "TRY"
+            else -> if (clean.matches(Regex("^[A-Z]{3}$"))) clean else "INR"
+        }
+    }
+
+    fun extractAmountAndCurrency(message: String): Pair<BigDecimal, String>? {
+        val withoutBalanceClauses = message.replace(
+            Regex(
+                """(?:avl\.?\s*(?:cr\.?\s*)?(?:bal|limit|lmt)|available\s+(?:cr\.?\s*)?(?:bal|limit|lmt)|avail\.?\s*(?:cr\.?\s*)?(?:bal|limit|lmt)|curr(?:ent)?\s+(?:bal|limit|lmt)|clear\s+bal|updated\s+bal|closing\s+bal|total\s+(?:avl|bal|limit|lmt)|outstanding|credit\s+limit)[^.\n\r;]*""",
+                RegexOption.IGNORE_CASE
+            ),
+            " "
+        )
+        for (candidateText in listOf(withoutBalanceClauses, message)) {
+            val prefixMatch = CURRENCY_BEFORE_AMOUNT_REGEX.findAll(candidateText)
+                .mapNotNull { m ->
+                    val amt = m.groupValues[2].replace(",", "").trim().toBigDecimalOrNull()
+                    if (amt != null && amt > BigDecimal.ZERO) Triple(m.range.first, amt, resolveCurrencyCode(m.groupValues[1])) else null
+                }
+                .firstOrNull()
+
+            val suffixMatch = CURRENCY_AFTER_AMOUNT_REGEX.findAll(candidateText)
+                .mapNotNull { m ->
+                    val amt = m.groupValues[1].replace(",", "").trim().toBigDecimalOrNull()
+                    if (amt != null && amt > BigDecimal.ZERO) Triple(m.range.first, amt, resolveCurrencyCode(m.groupValues[2])) else null
+                }
+                .firstOrNull()
+
+            val earliestMatch = when {
+                prefixMatch != null && suffixMatch != null ->
+                    if (prefixMatch.first <= suffixMatch.first) prefixMatch else suffixMatch
+                prefixMatch != null -> prefixMatch
+                else -> suffixMatch
+            }
+            if (earliestMatch != null) return earliestMatch.second to earliestMatch.third
+
+            for (pattern in AMOUNT_PATTERNS) {
+                val fallback = pattern.findAll(candidateText)
+                    .mapNotNull { m ->
+                        val amt = m.groupValues[1].replace(",", "").trim().toBigDecimalOrNull()
+                        if (amt != null && amt > BigDecimal.ZERO) amt to "INR" else null
+                    }
+                    .firstOrNull()
+                if (fallback != null) return fallback
+            }
+        }
+        return null
+    }
 
     val BALANCE_PATTERNS = listOf(
         // Direct balance phrase + currency + amount: "Avl Bal: Rs. 41,250.00", "Avl Bal of Rs 48,900.25", "Total balance: INR 52,400.00"

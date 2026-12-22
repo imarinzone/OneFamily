@@ -1248,7 +1248,7 @@ class OneFamilyRepository(
                         val docId = "sms_${candidate.id}"
                         val docRef = collectionRef.document(docId)
                         val tags = ExpenseTransaction.sanitizeTags(
-                            listOf(parsed.bankName.lowercase().replace(" ", "-").take(35))
+                            listOf(parsed.bankName.lowercase().replace(" ", "-").take(35)) + candidate.extraTags()
                         )
 
                         val paymentMode = if (candidate.suggestedPaymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) {
@@ -1273,13 +1273,13 @@ class OneFamilyRepository(
                             "userName" to userName.ifBlank { "Me" }.take(100),
                             "householdId" to targetHouseholdId,
                             "title" to merchantTitle,
-                            "amount" to parsed.amount.toDouble().coerceAtLeast(0.01),
+                            "amount" to candidate.effectiveAmount().coerceAtLeast(0.01),
                             "type" to if (isIncome) "INCOME" else "EXPENSE",
                             "category" to category,
                             "accountName" to candidate.suggestedAccountName.ifBlank { parsed.bankName }.take(100),
                             "paymentMode" to paymentMode,
                             "tags" to tags,
-                            "notes" to "",
+                            "notes" to candidate.effectiveNotes(),
                             "visibility" to if (effectiveShared) "SHARED" else "PERSONAL",
                             "smsSignature" to candidate.id.take(200),
                             "linkedSmsSignatures" to emptyList<String>(),

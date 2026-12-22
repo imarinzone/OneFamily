@@ -84,6 +84,8 @@ object CardUpiTxnRule : AdditionalTransactionRule {
         val reference = BY_UPI_REF_REGEX.find(smsBody)?.groupValues?.getOrNull(1)?.trim()
             ?: CompiledPatterns.REFERENCE_PATTERNS.firstNotNullOfOrNull { it.find(smsBody)?.groupValues?.getOrNull(1)?.trim() }
 
+        val detectedCurrency = CompiledPatterns.extractAmountAndCurrency(smsBody)?.second ?: "INR"
+
         return ParsedTransaction(
             amount = amount,
             type = TransactionType.CREDIT,
@@ -96,7 +98,8 @@ object CardUpiTxnRule : AdditionalTransactionRule {
             sender = sender,
             timestamp = timestamp,
             bankName = bankName,
-            isFromCard = true
+            isFromCard = true,
+            currency = detectedCurrency
         )
     }
 

@@ -7887,6 +7887,8 @@ class ExampleRobolectricTest {
             }
         }
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("household_tab_list")
+            .performScrollToNode(hasTestTag("settings_export_all_data_button"))
         composeTestRule.onNodeWithTag("settings_export_all_data_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         assertTrue(openedFullExport)

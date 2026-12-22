@@ -50,6 +50,9 @@ data class SettingsAndRulesBackupPayload(
     val wallpaperSettings: WallpaperSettings = WallpaperSettings(),
     // General & Household & SMS Sync
     val preferredCurrency: String = "₹",
+    val fxAutoConvertEnabled: Boolean = true,
+    val fxNetworkPreference: String = "AUTO",
+    val fxBankFeePercent: Double = 0.0,
     val householdFeatureEnabled: Boolean = false,
     val defaultTransactionsToFamily: Boolean = true,
     val appLockEnabled: Boolean = false,
@@ -119,6 +122,9 @@ object SettingsAndRulesBackupManager {
             showBillRemindersSection = LocalAccountSessionManager.showBillRemindersSection.value,
             wallpaperSettings = LocalAccountSessionManager.wallpaperSettings.value,
             preferredCurrency = preferredCurrency.trim().ifBlank { "₹" },
+            fxAutoConvertEnabled = LocalAccountSessionManager.fxAutoConvertEnabled.value,
+            fxNetworkPreference = LocalAccountSessionManager.fxNetworkPreference.value.name,
+            fxBankFeePercent = LocalAccountSessionManager.fxBankFeePercent.value,
             householdFeatureEnabled = LocalAccountSessionManager.householdFeatureEnabled.value,
             defaultTransactionsToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value,
             appLockEnabled = LocalAccountSessionManager.appLockEnabled.value,
@@ -172,6 +178,9 @@ object SettingsAndRulesBackupManager {
             "general",
             JSONObject().apply {
                 put("preferredCurrency", payload.preferredCurrency)
+                put("fxAutoConvertEnabled", payload.fxAutoConvertEnabled)
+                put("fxNetworkPreference", payload.fxNetworkPreference)
+                put("fxBankFeePercent", payload.fxBankFeePercent)
                 put("householdFeatureEnabled", payload.householdFeatureEnabled)
                 put("defaultTransactionsToFamily", payload.defaultTransactionsToFamily)
                 put("appLockEnabled", payload.appLockEnabled)
@@ -486,6 +495,9 @@ object SettingsAndRulesBackupManager {
             showBillRemindersSection = appObj.optBoolean("showBillRemindersSection", true),
             wallpaperSettings = wallpaper,
             preferredCurrency = genObj.optString("preferredCurrency", "₹").trim().take(6).ifBlank { "₹" },
+            fxAutoConvertEnabled = genObj.optBoolean("fxAutoConvertEnabled", true),
+            fxNetworkPreference = genObj.optString("fxNetworkPreference", "AUTO"),
+            fxBankFeePercent = genObj.optDouble("fxBankFeePercent", 0.0).coerceIn(0.0, 15.0),
             householdFeatureEnabled = genObj.optBoolean("householdFeatureEnabled", false),
             defaultTransactionsToFamily = genObj.optBoolean("defaultTransactionsToFamily", true),
             appLockEnabled = genObj.optBoolean("appLockEnabled", false),
@@ -547,6 +559,12 @@ object SettingsAndRulesBackupManager {
         LocalAccountSessionManager.setWallpaperSettings(context, payload.wallpaperSettings)
 
         // 2. Household toggle, section order, Notifications & Advanced
+        LocalAccountSessionManager.setFxAutoConvertEnabled(context, payload.fxAutoConvertEnabled)
+        LocalAccountSessionManager.setFxNetworkPreference(
+            context,
+            com.example.data.currency.FxNetworkPreference.fromRaw(payload.fxNetworkPreference)
+        )
+        LocalAccountSessionManager.setFxBankFeePercent(context, payload.fxBankFeePercent)
         LocalAccountSessionManager.setHouseholdFeatureEnabled(context, payload.householdFeatureEnabled)
         LocalAccountSessionManager.setDefaultTransactionsToFamily(context, payload.defaultTransactionsToFamily)
         LocalAccountSessionManager.setAppLockEnabled(context, payload.appLockEnabled)

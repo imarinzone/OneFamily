@@ -109,6 +109,8 @@ object AutoPayEmandateSuccessRule : AdditionalTransactionRule {
         val reference = MANDATE_ID_REGEX.find(smsBody)?.groupValues?.getOrNull(1)?.trim()
             ?: CompiledPatterns.REFERENCE_PATTERNS.firstNotNullOfOrNull { it.find(smsBody)?.groupValues?.getOrNull(1)?.trim() }
 
+        val detectedCurrency = CompiledPatterns.extractAmountAndCurrency(smsBody)?.second ?: "INR"
+
         return ParsedTransaction(
             amount = amount,
             type = if (isFromCard) TransactionType.CREDIT else TransactionType.EXPENSE,
@@ -121,7 +123,8 @@ object AutoPayEmandateSuccessRule : AdditionalTransactionRule {
             sender = sender,
             timestamp = timestamp,
             bankName = bankName,
-            isFromCard = isFromCard
+            isFromCard = isFromCard,
+            currency = detectedCurrency
         )
     }
 

@@ -78,6 +78,9 @@ object LocalAccountSessionManager {
     private const val KEY_LAST_UPDATE_CHECK_MILLIS = "last_update_check_millis"
     private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
     private const val KEY_SHOW_BILL_REMINDERS_SECTION = "show_bill_reminders_section"
+    private const val KEY_FX_AUTO_CONVERT_ENABLED = "fx_auto_convert_enabled"
+    private const val KEY_FX_NETWORK_PREFERENCE = "fx_network_preference"
+    private const val KEY_FX_BANK_FEE_PERCENT = "fx_bank_fee_percent"
 
     const val DEFAULT_TEST_USERNAME = "test"
     const val DEFAULT_TEST_PASSWORD = "pass"
@@ -209,6 +212,15 @@ object LocalAccountSessionManager {
     private val _showBillRemindersSection = MutableStateFlow(true)
     val showBillRemindersSection: StateFlow<Boolean> = _showBillRemindersSection.asStateFlow()
 
+    private val _fxAutoConvertEnabled = MutableStateFlow(true)
+    val fxAutoConvertEnabled: StateFlow<Boolean> = _fxAutoConvertEnabled.asStateFlow()
+
+    private val _fxNetworkPreference = MutableStateFlow(com.example.data.currency.FxNetworkPreference.AUTO)
+    val fxNetworkPreference: StateFlow<com.example.data.currency.FxNetworkPreference> = _fxNetworkPreference.asStateFlow()
+
+    private val _fxBankFeePercent = MutableStateFlow(0.0)
+    val fxBankFeePercent: StateFlow<Double> = _fxBankFeePercent.asStateFlow()
+
     private var initialized = false
     private var uncaughtHandlerInstalled = false
 
@@ -248,6 +260,11 @@ object LocalAccountSessionManager {
             _amoledDarkEnabled.value = prefs.getBoolean(KEY_AMOLED_DARK_ENABLED, false)
             _hapticFeedbackEnabled.value = prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
             _showBillRemindersSection.value = prefs.getBoolean(KEY_SHOW_BILL_REMINDERS_SECTION, true)
+            _fxAutoConvertEnabled.value = prefs.getBoolean(KEY_FX_AUTO_CONVERT_ENABLED, true)
+            _fxNetworkPreference.value = com.example.data.currency.FxNetworkPreference.fromRaw(
+                prefs.getString(KEY_FX_NETWORK_PREFERENCE, null)
+            )
+            _fxBankFeePercent.value = prefs.getFloat(KEY_FX_BANK_FEE_PERCENT, 0f).toDouble().coerceIn(0.0, 15.0)
             _hiddenVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_HIDDEN_VIRTUAL_ACCOUNTS, null))
             _untrackedVirtualAccountIds.value = decodeStringSet(prefs.getString(KEY_UNTRACKED_VIRTUAL_ACCOUNTS, null))
             _billReminders.value = decodeBillReminders(prefs.getString(KEY_BILL_REMINDERS, null))
@@ -1011,6 +1028,25 @@ object LocalAccountSessionManager {
         ensureInitialized(context)
         _showBillRemindersSection.value = enabled
         prefs(context).edit().putBoolean(KEY_SHOW_BILL_REMINDERS_SECTION, enabled).apply()
+    }
+
+    fun setFxAutoConvertEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _fxAutoConvertEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_FX_AUTO_CONVERT_ENABLED, enabled).apply()
+    }
+
+    fun setFxNetworkPreference(context: Context, preference: com.example.data.currency.FxNetworkPreference) {
+        ensureInitialized(context)
+        _fxNetworkPreference.value = preference
+        prefs(context).edit().putString(KEY_FX_NETWORK_PREFERENCE, preference.name).apply()
+    }
+
+    fun setFxBankFeePercent(context: Context, feePercent: Double) {
+        ensureInitialized(context)
+        val clamped = feePercent.coerceIn(0.0, 15.0)
+        _fxBankFeePercent.value = clamped
+        prefs(context).edit().putFloat(KEY_FX_BANK_FEE_PERCENT, clamped.toFloat()).apply()
     }
 
     fun setGithubReleaseRepo(context: Context, repoInput: String): String {
@@ -3565,7 +3601,7 @@ object LocalAccountDataStore {
                 ?: "${parsed.bankName} ${parsed.type.name.lowercase().replaceFirstChar { it.uppercase() }}").take(150)
             val docId = "sms_${candidate.id}"
             val tags = ExpenseTransaction.sanitizeTags(
-                listOf(parsed.bankName.lowercase().replace(" ", "-").take(35))
+                listOf(parsed.bankName.lowercase().replace(" ", "-").take(35)) + candidate.extraTags()
             )
             val paymentMode = if (candidate.suggestedPaymentMode in setOf("UPI", "BANK", "CARD", "WALLET", "CASH")) {
                 candidate.suggestedPaymentMode
@@ -3588,13 +3624,13 @@ object LocalAccountDataStore {
                 userName = userName.ifBlank { "Me" }.take(100),
                 householdId = targetHouseholdId,
                 title = merchantTitle,
-                amount = parsed.amount.toDouble().coerceAtLeast(0.01),
+                amount = candidate.effectiveAmount().coerceAtLeast(0.01),
                 type = if (isIncome) "INCOME" else "EXPENSE",
                 category = category,
                 accountName = candidate.suggestedAccountName.ifBlank { parsed.bankName }.take(100),
                 paymentMode = paymentMode,
                 tags = tags,
-                notes = "",
+                notes = candidate.effectiveNotes(),
                 visibility = if (effectiveShared) "SHARED" else "PERSONAL",
                 smsSignature = candidate.id.take(200),
                 rawSmsSender = parsed.sender.trim().take(100),

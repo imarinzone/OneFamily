@@ -1165,10 +1165,34 @@ object TransactionNotificationHelper {
                 ?: cachedProfile?.displayName?.takeIf { it.isNotBlank() }
                 ?: "Member"
             val currencySymbol = cachedProfile?.currencySymbol?.takeIf { it.isNotBlank() } ?: "₹"
+            val enrichedCandidate = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                com.example.data.currency.CurrencyConversionService.enrichCandidateWithFxConversion(
+                    context = appContext,
+                    candidate = candidate,
+                    targetCurrencySymbol = currencySymbol
+                )
+            } ?: run {
+                val fromIso = com.example.data.currency.CurrencyConversionService.resolveIsoCurrencyCode(parsed.currency)
+                val toIso = com.example.data.currency.CurrencyConversionService.resolveIsoCurrencyCode(currencySymbol)
+                if (!fromIso.equals(toIso, ignoreCase = true) && LocalAccountSessionManager.fxAutoConvertEnabled.value) {
+                    candidate.copy(
+                        fxNote = com.example.data.currency.CurrencyConversionService.buildPendingNote(
+                            originalAmount = parsed.amount.toDouble(),
+                            originalCurrency = fromIso,
+                            targetCurrency = toIso,
+                            transactionTimestampMillis = parsed.timestamp
+                        ),
+                        fxTag = "fx-pending"
+                    )
+                } else {
+                    candidate
+                }
+            }
+            val effectiveAmount = enrichedCandidate.effectiveAmount()
             val txTags = com.example.data.model.ExpenseTransaction.sanitizeTags(
-                listOf(parsed.bankName.lowercase().replace(" ", "-"))
+                listOf(parsed.bankName.lowercase().replace(" ", "-")) + enrichedCandidate.extraTags()
             )
-            val txNotes = ""
+            val txNotes = enrichedCandidate.effectiveNotes()
 
             // 3. Persist immediately to local store so the transaction is never lost even if process is killed
             LocalAccountDataStore.cacheSmsMessage(
@@ -1185,7 +1209,7 @@ object TransactionNotificationHelper {
                         userName = memberDisplayName,
                         household = cachedHousehold,
                         title = merchantTitle,
-                        amount = parsed.amount.toDouble(),
+                        amount = effectiveAmount,
                         type = if (isIncome) "INCOME" else "EXPENSE",
                         category = candidate.suggestedCategory,
                         accountName = candidate.suggestedAccountName,
@@ -1289,7 +1313,7 @@ object TransactionNotificationHelper {
                             userName = memberDisplayName,
                             household = resolvedHousehold,
                             title = merchantTitle,
-                            amount = parsed.amount.toDouble(),
+                            amount = effectiveAmount,
                             type = if (isIncome) "INCOME" else "EXPENSE",
                             category = candidate.suggestedCategory,
                             accountName = candidate.suggestedAccountName,
@@ -1319,7 +1343,7 @@ object TransactionNotificationHelper {
                             userName = memberDisplayName,
                             household = remoteHousehold,
                             title = merchantTitle,
-                            amount = parsed.amount.toDouble(),
+                            amount = effectiveAmount,
                             type = if (isIncome) "INCOME" else "EXPENSE",
                             category = candidate.suggestedCategory,
                             accountName = candidate.suggestedAccountName,
@@ -1362,6 +1386,10 @@ object TransactionNotificationHelper {
                     if (isNotEmpty()) append(" • ")
                     append(candidate.suggestedPaymentMode)
                 }
+                enrichedCandidate.fxConversion?.let { fx ->
+                    if (isNotEmpty()) append(" • ")
+                    append(fx.toNotificationSuffix())
+                }
             }
 
             // 5. Post the real-time notification pointing directly to the saved transaction ID.
@@ -1372,7 +1400,7 @@ object TransactionNotificationHelper {
                 householdId = resolvedHouseholdId,
                 visibility = resolvedVisibility,
                 title = merchantTitle,
-                amount = parsed.amount.toDouble(),
+                amount = effectiveAmount,
                 currentCategory = candidate.suggestedCategory,
                 currencySymbol = currencySymbol,
                 paymentSummary = paymentSummary,

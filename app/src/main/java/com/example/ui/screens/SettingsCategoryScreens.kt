@@ -3022,6 +3022,7 @@ internal fun CurrencyAndExportSettingsPage(
     onBackClick: () -> Unit
 ) {
     val dimens = LocalAppDimens.current
+    val context = LocalContext.current
     val performHaptic = rememberAppHapticPerformer()
     var customCurrencyInput by remember(currency) { mutableStateOf(currency) }
 
@@ -3034,14 +3035,14 @@ internal fun CurrencyAndExportSettingsPage(
             contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // Card 1 of 4: Preferred Currency
+            // Card 1 of 5: Preferred Currency
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("family_currency_settings_card"),
-                    shape = groupedCardShape(index = 0, count = 4),
+                    shape = groupedCardShape(index = 0, count = 5),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -3167,14 +3168,141 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 2 of 4: Export All Stored Data (Complete JSON + Raw SMS CSV)
+            // Card 2 of 5: Foreign Currency SMS Conversion (Visa / Mastercard)
+            item {
+                val fxAutoConvert by LocalAccountSessionManager.fxAutoConvertEnabled.collectAsStateWithLifecycle()
+                val fxNetworkPref by LocalAccountSessionManager.fxNetworkPreference.collectAsStateWithLifecycle()
+                val fxBankFee by LocalAccountSessionManager.fxBankFeePercent.collectAsStateWithLifecycle()
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
+                        .testTag("fx_conversion_settings_card"),
+                    shape = groupedCardShape(index = 1, count = 5),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(dimens.cardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SquircleIconBadge(
+                                    icon = Icons.Default.CurrencyExchange,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentDescription = "Foreign Currency Conversion"
+                                )
+                                Column {
+                                    Text(
+                                        text = "Auto-Convert Foreign SMS",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Convert using Mastercard or Visa rates by transaction date & time",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            M3CheckmarkSwitch(
+                                checked = fxAutoConvert,
+                                onCheckedChange = { enabled ->
+                                    performHaptic()
+                                    LocalAccountSessionManager.setFxAutoConvertEnabled(context, enabled)
+                                },
+                                modifier = Modifier.testTag("fx_auto_convert_switch")
+                            )
+                        }
+
+                        AnimatedVisibility(visible = fxAutoConvert) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Rate Network Priority",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    com.example.data.currency.FxNetworkPreference.entries.forEach { pref ->
+                                        FilterChip(
+                                            selected = fxNetworkPref == pref,
+                                            onClick = {
+                                                performHaptic()
+                                                LocalAccountSessionManager.setFxNetworkPreference(context, pref)
+                                            },
+                                            label = { Text(pref.label) },
+                                            modifier = Modifier.testTag("fx_network_chip_${pref.name.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Bank Forex Markup Fee",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val feeOptions = listOf(0.0, 1.0, 2.0, 3.5)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    feeOptions.forEach { fee ->
+                                        val label = if (fee == 0.0) "0%" else "${fee.toString().removeSuffix(".0")}%"
+                                        FilterChip(
+                                            selected = kotlin.math.abs(fxBankFee - fee) < 0.05,
+                                            onClick = {
+                                                performHaptic()
+                                                LocalAccountSessionManager.setFxBankFeePercent(context, fee)
+                                            },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("fx_fee_chip_${label.replace("%", "").replace(".", "_")}")
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "Rates are cached per date on device. If offline or a rate is unavailable, the original amount is saved as pending.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 3 of 5: Export All Stored Data (Complete JSON + Raw SMS CSV)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("full_data_export_settings_card"),
-                    shape = groupedCardShape(index = 1, count = 4),
+                    shape = groupedCardShape(index = 2, count = 5),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -3232,14 +3360,14 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 3 of 4: Export Transactions (CSV)
+            // Card 4 of 5: Export Transactions (CSV)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("export_csv_settings_card"),
-                    shape = groupedCardShape(index = 2, count = 4),
+                    shape = groupedCardShape(index = 3, count = 5),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -3297,14 +3425,14 @@ internal fun CurrencyAndExportSettingsPage(
                 }
             }
 
-            // Card 4 of 4: Transfer Settings & Rules (New Phone Setup)
+            // Card 5 of 5: Transfer Settings & Rules (New Phone Setup)
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = dimens.horizontalPadding, vertical = 1.5.dp)
                         .testTag("settings_rules_backup_card"),
-                    shape = groupedCardShape(index = 3, count = 4),
+                    shape = groupedCardShape(index = 4, count = 5),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {

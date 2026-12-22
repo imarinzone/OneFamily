@@ -35,8 +35,16 @@ data class SmsCandidate(
     val isSharedByDefault: Boolean = true,
     val suggestedExcluded: Boolean = false,
     val appliedRuleId: String? = null,
-    val autoExclusionReason: String? = null
-)
+    val autoExclusionReason: String? = null,
+    val fxConvertedAmount: Double? = null,
+    val fxNote: String? = null,
+    val fxTag: String? = null,
+    val fxConversion: com.example.data.currency.FxConversionResult? = null
+) {
+    fun effectiveAmount(): Double = fxConvertedAmount ?: parsed.amount.toDouble()
+    fun extraTags(): List<String> = listOfNotNull(fxTag?.takeIf { it.isNotBlank() })
+    fun effectiveNotes(): String = fxNote.orEmpty().take(500)
+}
 
 data class RawSmsRow(
     val sender: String,

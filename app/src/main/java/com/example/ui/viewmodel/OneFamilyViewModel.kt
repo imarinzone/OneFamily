@@ -2398,9 +2398,17 @@ class OneFamilyViewModel(
                     var workerSaved = 0
                     for (batchToSave in candidateBatchChannel) {
                         if (batchToSave.isNotEmpty()) {
+                            val targetCurrency = uiState.value.activeCurrencySymbol
+                            val enrichedBatch = batchToSave.map { cand ->
+                                com.example.data.currency.CurrencyConversionService.enrichCandidateWithFxConversion(
+                                    context = null,
+                                    candidate = cand,
+                                    targetCurrencySymbol = targetCurrency
+                                )
+                            }
                             val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
                             val importResult = repository.batchImportSmsCandidates(
-                                candidates = batchToSave,
+                                candidates = enrichedBatch,
                                 userName = userName,
                                 household = household,
                                 shareByDefault = household != null && defaultToFamily,
@@ -3047,19 +3055,26 @@ class OneFamilyViewModel(
                 timestamp = parsed.timestamp
             )
 
+            val targetCurrency = state.activeCurrencySymbol
+            val enrichedCandidate = com.example.data.currency.CurrencyConversionService.enrichCandidateWithFxConversion(
+                context = context,
+                candidate = candidate,
+                targetCurrencySymbol = targetCurrency
+            )
+            val effectiveAmount = enrichedCandidate.effectiveAmount()
             val result = repository.addExpense(
                 userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" },
                 household = targetHousehold,
                 title = merchantTitle,
-                amount = parsed.amount.toDouble(),
+                amount = effectiveAmount,
                 type = if (isIncome) "INCOME" else "EXPENSE",
                 category = category,
                 accountName = candidate.suggestedAccountName,
                 paymentMode = candidate.suggestedPaymentMode,
                 tags = ExpenseTransaction.sanitizeTags(
-                    customTags + listOf(parsed.bankName.lowercase().replace(" ", "-"))
+                    customTags + listOf(parsed.bankName.lowercase().replace(" ", "-")) + enrichedCandidate.extraTags()
                 ),
-                notes = "",
+                notes = enrichedCandidate.effectiveNotes(),
                 isShared = shareFlag,
                 smsSignature = candidate.id,
                 rawSmsSender = parsed.sender,
@@ -3100,16 +3115,23 @@ class OneFamilyViewModel(
             result.onSuccess { savedExpenseId ->
                 _smsCandidates.value = _smsCandidates.value.filterNot { it.id == candidate.id }
                 if (triggerNotification && context != null) {
+                    val notifSummary = buildString {
+                        append("${candidate.suggestedAccountName} • ${candidate.suggestedPaymentMode}")
+                        enrichedCandidate.fxConversion?.let { fx ->
+                            append(" • ")
+                            append(fx.toNotificationSuffix())
+                        }
+                    }
                     TransactionNotificationHelper.showNewTransactionNotification(
                         context = context,
                         expenseId = savedExpenseId,
                         visibility = if (shareFlag) "SHARED" else "PERSONAL",
                         householdId = if (shareFlag) targetHousehold?.id.orEmpty() else "",
                         title = merchantTitle,
-                        amount = parsed.amount.toDouble(),
+                        amount = effectiveAmount,
                         currentCategory = category,
                         currencySymbol = state.activeCurrencySymbol,
-                        paymentSummary = "${candidate.suggestedAccountName} • ${candidate.suggestedPaymentMode}",
+                        paymentSummary = notifSummary,
                         transactionType = if (isIncome) "INCOME" else "EXPENSE"
                     )
                     TransactionNotificationHelper.markSignatureNotified(currentUserId, candidate)
@@ -3132,8 +3154,15 @@ class OneFamilyViewModel(
             val defaultToFamily = LocalAccountSessionManager.defaultTransactionsToFamily.value
             val effectiveShared = forceShared ?: (targetHousehold != null && defaultToFamily)
             val userName = currentUserName.ifBlank { state.userProfile?.displayName ?: "Me" }
+            val enrichedList = list.map { cand ->
+                com.example.data.currency.CurrencyConversionService.enrichCandidateWithFxConversion(
+                    context = context,
+                    candidate = cand,
+                    targetCurrencySymbol = state.activeCurrencySymbol
+                )
+            }
             repository.batchImportSmsCandidates(
-                candidates = list,
+                candidates = enrichedList,
                 userName = userName,
                 household = targetHousehold,
                 shareByDefault = effectiveShared
